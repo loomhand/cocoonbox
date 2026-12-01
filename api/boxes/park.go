@@ -53,7 +53,7 @@ func (s *Service) parkIdle(ctx context.Context) {
 	}
 	for _, box := range slices.Sorted(maps.Keys(byBox)) {
 		m := byBox[box][0]
-		if len(byBox[box]) > 1 || held[box] || m.State != machines.StateHibernated || s.registry.Policy(m.Owner).NoPark || !s.registry.HasBox(m.Owner, box) {
+		if len(byBox[box]) > 1 || held[box] || m.State != machines.StateHibernated || s.registry.Policy(m.Owner).NoPark || s.registry.Disabled(m.Owner) || !s.registry.HasBox(m.Owner, box) {
 			continue
 		}
 		if now.Sub(s.idleSince(ctx, box, m)) < s.park.after {

@@ -91,6 +91,9 @@ func TestParkLeavesABoxAlone(t *testing.T) {
 		{"owner whose policy skips the parking", func(e *parkEnv) {
 			e.svc.registry.(*fakeRegistry).setPolicy(alice, users.Policy{NoPark: true})
 		}},
+		{"disabled owner", func(e *parkEnv) {
+			e.svc.registry.(*fakeRegistry).disabled = map[string]bool{alice: true}
+		}},
 		{"a second machine", func(e *parkEnv) {
 			e.fake.put(machines.Machine{ID: aliceBox + "-rx", Owner: alice, State: machines.StateStarting})
 		}},
