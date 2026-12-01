@@ -607,7 +607,7 @@ func enableState(ctx context.Context, cfg *config.Config, svc *boxes.Service, ag
 	if after := time.Duration(cfg.State.ParkAfter); after > 0 {
 		svc.EnableParking(after)
 		loops.add(func(ctx context.Context) { svc.RunParking(ctx, parkInterval) })
-		logger.Infof(ctx, "parking boxes hibernated for %s, except those of users set -no-park", after)
+		logger.Infof(ctx, "parking boxes hibernated for %s, except those of disabled users and users set -no-park", after)
 	}
 	if gc := cfg.State.GC; gc.Interval > 0 {
 		gcOpts := boxes.GCOptions{Interval: time.Duration(gc.Interval), DryRun: gc.DryRun, DeleteBatch: gc.DeleteBatch, DeletedRetention: time.Duration(gc.DeletedRetention)}

@@ -23,7 +23,7 @@ type parking struct {
 	now   func() time.Time
 }
 
-// EnableParking parks every box hibernated longer than after whose owner's policy does not skip it: RunParking saves it and removes its machine, and the next Ensure restores it.
+// EnableParking parks every box hibernated longer than after whose owner is enabled and whose policy does not skip it: RunParking saves it and removes its machine, and the next Ensure restores it.
 func (s *Service) EnableParking(after time.Duration) {
 	s.park = &parking{after: after, now: time.Now}
 }
@@ -53,7 +53,7 @@ func (s *Service) parkIdle(ctx context.Context) {
 	}
 	for _, box := range slices.Sorted(maps.Keys(byBox)) {
 		m := byBox[box][0]
-		if len(byBox[box]) > 1 || held[box] || m.State != machines.StateHibernated || s.registry.Policy(m.Owner).NoPark || !s.registry.HasBox(m.Owner, box) {
+		if len(byBox[box]) > 1 || held[box] || m.State != machines.StateHibernated || s.registry.Policy(m.Owner).NoPark || s.registry.Disabled(m.Owner) || !s.registry.HasBox(m.Owner, box) {
 			continue
 		}
 		if now.Sub(s.idleSince(ctx, box, m)) < s.park.after {
@@ -98,7 +98,7 @@ func (s *Service) idleSince(ctx context.Context, box string, m machines.Machine)
 // startPark wakes m, the only machine of box, and runs its park as an operation; nil when the box changed since the sweep read it.
 func (s *Service) startPark(ctx context.Context, box string, m machines.Machine) *operation {
 	logger := log.WithFunc("boxes.Service.startPark").WithField("box", box)
-	unlock, err := s.lockStarts(ctx, m.Owner)
+	unlock, err := s.admitStart(ctx, m.Owner)
 	if err != nil {
 		return nil
 	}
