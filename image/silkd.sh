@@ -1,10 +1,10 @@
 #!/bin/bash
 # Pins silkd as sandbox's guest images carry it (the silkd carrier image); sourced by the cut scripts, or run as
 # `silkd.sh fetch DIR` to pack the carrier's /silkd and /silkd-static into DIR (image/desk/vendor for a cut).
-SILKD_VERSION=0.1.37
-SILKD_IMAGE=ghcr.io/cocoonstack/sandbox/silkd:0.1.37-cc55400@sha256:e22e8b6e44cb97d8f0a25136bad2d34e4694417133b5fc6471e9b418f21ab0bb
-SILKD_SHA256=3a44a0117bbf4560c18a4c00c8613eff4215eb4f10310c55348d43d2843bb193
-SILKD_STATIC_SHA256=3fe7b9cb58297761ab0628cb419928774cd55c60789be30d4d81ad2b1ead240d
+SILKD_VERSION=0.1.39
+SILKD_IMAGE=ghcr.io/cocoonstack/sandbox/silkd:0.1.39-10cd885@sha256:659a4d8ab63f405f8b79be86def1a81c375e1a2fd202ba132d82ca387330aeb0
+SILKD_SHA256=92b117a95e8cd39f4b49f668999e784ce3fa08c6949eef21fe38ad762419765b
+SILKD_STATIC_SHA256=288a1435096074ca8c1c71cf8672065314aa52c1522743d05bb4b4acf332b426
 SILKD_TARBALL="silkd-${SILKD_VERSION}-linux-x64.tar.gz"
 
 # unpack_silkd DIR NAME OUT: writes NAME (silkd or silkd-static) of DIR's silkd tarball to OUT and checks it against its pin.
