@@ -98,7 +98,7 @@ func (s *Service) idleSince(ctx context.Context, box string, m machines.Machine)
 // startPark wakes m, the only machine of box, and runs its park as an operation; nil when the box changed since the sweep read it.
 func (s *Service) startPark(ctx context.Context, box string, m machines.Machine) *operation {
 	logger := log.WithFunc("boxes.Service.startPark").WithField("box", box)
-	unlock, err := s.lockStarts(ctx, m.Owner)
+	unlock, err := s.admitStart(ctx, m.Owner)
 	if err != nil {
 		return nil
 	}
