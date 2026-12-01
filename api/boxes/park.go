@@ -23,7 +23,7 @@ type parking struct {
 	now   func() time.Time
 }
 
-// EnableParking parks every box hibernated longer than after whose owner's policy does not skip it: RunParking saves it and removes its machine, and the next Ensure restores it.
+// EnableParking parks every box hibernated longer than after whose owner is enabled and whose policy does not skip it: RunParking saves it and removes its machine, and the next Ensure restores it.
 func (s *Service) EnableParking(after time.Duration) {
 	s.park = &parking{after: after, now: time.Now}
 }
