@@ -80,7 +80,9 @@ switch_driver() {
 	chmod 2750 /run/cocoonbox
 	systemctl --global enable shuttle.service
 	systemctl --user -M user@ daemon-reload
-	systemctl --user -M user@ restart shuttle.service
+	systemctl --user -M user@ stop shuttle.service
+	rm -f /run/cocoonbox/{desk,driver}.sock
+	systemctl --user -M user@ start shuttle.service
 }
 
 apt_sources() {
@@ -97,6 +99,13 @@ route_chrome() {
 	update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/cocoonbox-chrome 250 >/dev/null
 }
 
+driver_ready() {
+	local pid
+	[ -S /run/cocoonbox/desk.sock ] && [ -S /run/cocoonbox/driver.sock ] || return 1
+	pid=$(pgrep -u user -x cua-driver) || return 1
+	[[ $pid =~ ^[0-9]+$ ]] && grep -Fxzq -- --no-overlay "/proc/$pid/cmdline"
+}
+
 check() {
 	runuser -u user -- /usr/local/bin/node -e "import('$ROOT/lib/desk.mts').then((d) => { if (typeof d.snapshot !== 'function') process.exit(1) })"
 	desk_lib_resolves "$ROOT/lib"
@@ -105,12 +114,10 @@ check() {
 	systemctl --user -M user@ -q is-enabled shuttle.service
 	[ "$(systemctl --user -M user@ is-enabled cua-driver.service 2>/dev/null)" = masked ]
 	[ ! -e /etc/xdg/autostart/cocoonbox-cua-driver.desktop ]
-	for _ in $(seq 60); do [ -S /run/cocoonbox/desk.sock ] && [ -S /run/cocoonbox/driver.sock ] && break; sleep 0.5; done
-	[ -S /run/cocoonbox/driver.sock ]
+	for _ in $(seq 60); do driver_ready && break; sleep 0.5; done
+	driver_ready || { log "shuttle driver not ready after 30 s"; return 1; }
 	[ "$(stat -c %a:%U:%G /run/cocoonbox)" = 2750:user:cbagent ]
 	[ "$(stat -c %a:%G /run/cocoonbox/desk.sock)" = 660:cbagent ]
-	[ "$(pgrep -u user -x cua-driver | wc -l)" = 1 ]
-	tr '\0' '\n' <"/proc/$(pgrep -u user -x cua-driver)/cmdline" | grep -qx -- --no-overlay
 	[ "$(readlink -f /home/user/.config/loomhand/shuttle/flows)" = /workspace/flows ]
 	[ "$(stat -c %a /home/user/.config/loomhand/shuttle/config.toml)" = 600 ]
 	grep -qx 'plugins = "/etc/cocoonbox/tools.d"' /home/user/.config/loomhand/shuttle/config.toml
