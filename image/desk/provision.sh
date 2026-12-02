@@ -80,9 +80,8 @@ switch_driver() {
 	chmod 2750 /run/cocoonbox
 	systemctl --global enable shuttle.service
 	systemctl --user -M user@ daemon-reload
-	systemctl --user -M user@ stop shuttle.service
 	rm -f /run/cocoonbox/{desk,driver}.sock
-	systemctl --user -M user@ start shuttle.service
+	systemctl --user -M user@ restart shuttle.service
 }
 
 apt_sources() {

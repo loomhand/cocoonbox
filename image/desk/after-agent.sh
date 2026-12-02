@@ -30,6 +30,7 @@ probe=$(/usr/local/bin/cocoonbox-agent toolhost-service 2>&1 || true)
 grep -q SHUTTLE_SERVICE_SOCKET <<<"$probe" || { echo "$(/usr/local/bin/cocoonbox-agent --version) has no toolhost-service" >&2; exit 1; }
 log "toolhost as shuttle's service"
 install -D -m 0644 "$SRC/service/cocoonbox.json" "$SPEC"
+rm -f /run/cocoonbox/services/cocoonbox.sock
 systemctl --user -M user@ restart shuttle.service
 systemctl restart cocoonbox-agent.service
 for _ in $(seq 60); do [ -S /run/cocoonbox/services/cocoonbox.sock ] && break; sleep 0.5; done
