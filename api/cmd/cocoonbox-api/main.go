@@ -271,7 +271,7 @@ func main() {
 		timer.Stop()
 	}()
 	loops.add(func(ctx context.Context) { svc.RunAlarms(ctx, alarmInterval) })
-	loops.run(ctx, shared)
+	loops.run(signals, shared)
 	logger.Infof(ctx, "serving gRPC on %s and MCP and the console on %s for %d users", cfg.Listen, cfg.MCPListen, len(accounts.List()))
 	if err := server.Serve(lis); err != nil {
 		logger.Fatalf(ctx, err, "serve grpc")
