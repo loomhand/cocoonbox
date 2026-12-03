@@ -95,6 +95,8 @@ func (s *Service) sleepIdle(ctx context.Context, m machines.Machine, after time.
 	box := boxOfMachine(m.ID)
 	logger := log.WithFunc("boxes.Service.sleepIdle").WithField("box", box)
 	switch reason, err := s.keepAwake(ctx, m); {
+	case ctx.Err() != nil:
+		return
 	case err != nil && !s.stillIdle(ctx, box, unansweredIdle*after):
 		logger.Warnf(ctx, "idle box stays up: %v", err)
 		return

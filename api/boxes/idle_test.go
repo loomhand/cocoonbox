@@ -96,6 +96,18 @@ func TestAnIdleBoxWhoseAgentCannotAnswerSleepsAfterTheUnansweredCap(t *testing.T
 	waitState(t, env.fake, aliceBox, machines.StateHibernating)
 }
 
+func TestASweepCanceledAtTheWakeCheckStartsNoSleep(t *testing.T) {
+	env, clock := newUserIdleEnv(t)
+	env.svc.hibernateIdle(t.Context())
+	clock.advance(unansweredIdle * userIdleAfter)
+	ctx, cancel := context.WithCancel(t.Context())
+	env.svc.EnableWake(&cancelingWakeStore{cancel: cancel}, testWakeLimits)
+	env.svc.hibernateIdle(ctx)
+	if got := env.fake.state(aliceBox); got != machines.StateRunning || env.svc.ops.activeFor(aliceBox) != nil {
+		t.Errorf("state %v, operation %v after a canceled wake check; want it running with none", got, env.svc.ops.activeFor(aliceBox))
+	}
+}
+
 func TestAWedgedAgentDoesNotStallTheSweepForTheNextBox(t *testing.T) {
 	env, clock := newUserIdleEnv(t)
 	bobBox := BoxID(bob)
@@ -261,4 +273,14 @@ func (a *fakeActivity) Busy(ctx context.Context, box string, _ machines.Endpoint
 		return false, ctx.Err()
 	}
 	return a.busy, a.err
+}
+
+type cancelingWakeStore struct {
+	fakeWakeStore
+	cancel context.CancelFunc
+}
+
+func (s *cancelingWakeStore) WakeSchedules(ctx context.Context, _ string) ([]users.WakeSchedule, error) {
+	s.cancel()
+	return nil, ctx.Err()
 }
