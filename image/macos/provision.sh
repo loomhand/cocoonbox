@@ -5,9 +5,9 @@
 #   SHUTTLE_DECIDE (default 1): 0 leaves shuttle without the gw, for a test box with no model access
 set -euo pipefail
 
-SHUTTLE_VERSION=v0.1.63
+SHUTTLE_VERSION=v0.1.64
 SHUTTLE_TARBALL=shuttle-${SHUTTLE_VERSION}-macos-x64.tar.gz
-SHUTTLE_SHA256=8f8bdad036504ba4b459de23f63d30e4f125d475b643257199581242da84e526
+SHUTTLE_SHA256=d64c7f104c74aba8a742bbf4656765e8d5fae9d95e7de180cb1e3ee6d53aa8d1
 SHUTTLE_APP=/Applications/Loomhand/Shuttle.app
 SHUTTLE_AGENT=io.github.loomhand.shuttle
 AGENT_ID=401
