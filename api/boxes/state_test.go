@@ -1034,8 +1034,8 @@ func TestAGCPassBumpsTheIndexGenerationAndFailsASavePlannedBeforeIt(t *testing.T
 		t.Fatalf("collect during the save: %v", collected)
 	}
 	var idx chunkIndex
-	if gerr := getJSON(t.Context(), st, p.index(), &idx); gerr != nil || idx.Generation != 1 {
-		t.Fatalf("index after the gc pass = %+v, %v, want generation 1", idx, gerr)
+	if gerr := getJSON(t.Context(), st, p.index(), &idx); gerr != nil || idx.Generation != 2 {
+		t.Fatalf("index after the gc pass = %+v, %v, want generation 2", idx, gerr)
 	}
 	if !errors.Is(err, errIndexCollected) {
 		t.Errorf("save planned before the gc pass = %v, want errIndexCollected", err)

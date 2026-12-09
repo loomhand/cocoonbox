@@ -333,14 +333,23 @@ func (l *stateLayer) sweep(ctx context.Context, user string, opts GCOptions, now
 	if opts.DryRun {
 		return nil
 	}
-	// the index goes first: a save must never skip uploading a chunk that the deletes remove.
-	if found && len(garbage) > 0 {
-		next := chunkIndex{KeyID: idx.KeyID, Chunks: indexed, Generation: idx.Generation + 1, Commits: idx.Commits}
-		if err := l.retry(ctx, func() error { return l.writeVersion(ctx, p.index(), next, version) }); err != nil {
-			return err
-		}
+	// the index changes before and after the deletes: no save skips a chunk they remove, and no save that read the index during them commits.
+	if !found || len(garbage) == 0 {
+		return l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch)
 	}
-	return l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch)
+	next := chunkIndex{KeyID: idx.KeyID, Chunks: indexed, Generation: idx.Generation + 1, Commits: idx.Commits}
+	if err := l.retry(ctx, func() error { return l.writeVersion(ctx, p.index(), next, version) }); err != nil {
+		return err
+	}
+	if err := l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch); err != nil {
+		return err
+	}
+	return l.retry(ctx, func() error {
+		return l.updateJSON(ctx, p.index(), func(idx *chunkIndex, found bool) (bool, error) {
+			idx.Generation++
+			return found, nil
+		})
+	})
 }
 
 // mark adds the chunks of p's snapshots ids to marked and records each id in seen.
