@@ -1581,8 +1581,6 @@ struct Saved {
     put: usize,
 }
 
-// a file where the spill directory goes fails every spill, as a full disk does; it goes in once an answer shows the
-// agent started, since starting clears the agent's work dir
 async fn block_spill(
     h: &Harness,
     client: &mut cocoonbox_agent::pb::state_client::StateClient<Channel>,
@@ -1605,7 +1603,6 @@ fn save_start(parent: &str) -> pb::SaveRequest {
     }
 }
 
-// answers each offer from what the store holds, and checks no chunk was spooled before the manifest goes
 async fn save(h: &Harness, base: &str, objects: &Objects, parent: &str) -> Saved {
     let put = |id: &str| pb::PresignedPut {
         chunk_id: id.into(),
@@ -5576,7 +5573,6 @@ async fn a_save_that_cannot_spill_cuts_no_further_while_32_offers_wait_for_an_an
 #[tokio::test]
 async fn a_save_that_fails_while_it_chunks_agent_db_leaves_no_copy_of_it() {
     let h = Harness::start(Vec::new()).await;
-    // 32 one-chunk files hold every offer slot and nothing can spill, so the cut waits to offer agent.db's chunk
     for i in 0..32 {
         std::fs::write(
             h.workspace.join(format!("f{i}.bin")),
@@ -6568,7 +6564,6 @@ async fn a_version_1_snapshot_restores_and_its_next_plan_packs_the_same_bytes() 
     let planned = plan(&h, pb::Consistency::Live, "").await;
     upload_missing(&h, &base, &objects, &planned).await;
 
-    // what an agent before packing wrote: each small file one chunk of its own, the same bytes one chunk
     let keys = cocoonbox_agent::state::crypto::Keys::derive(&state_key().key).unwrap();
     let mut m = manifest_of(&objects, &planned.snapshot_id);
     m["version"] = 1.into();

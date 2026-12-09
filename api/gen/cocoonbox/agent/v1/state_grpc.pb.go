@@ -45,14 +45,9 @@ type StateClient interface {
 	PlanPages(ctx context.Context, in *PlanRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[PlanResponse], error)
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TransferProgress], error)
-	// Save is Plan and Upload in one call that cuts and puts at once: the agent
-	// offers each chunk it cuts that its last upload did not hold, the api
-	// answers each offer with a put or as held, and the agent puts it. At most
-	// 32 offers wait for their answer and put; a chunk cut past that waits sealed
-	// on disk while it has room and is offered once the cut is done, so the cut
-	// waits for answers only on a full disk.
-	// After the last offer come the plan's pages, the last one marked; the api
-	// answers it with the manifest put, and the agent writes the manifest last.
+	// Save is Plan and Upload in one call: the agent offers each chunk it cuts,
+	// the api answers with a put or as held, and after the plan's pages the
+	// agent writes the manifest last.
 	Save(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SaveRequest, SaveResponse], error)
 	// Restore replaces the user state with the given manifest. The first message
 	// carries the key and the manifest; later messages carry pages of chunk URLs.
@@ -176,14 +171,9 @@ type StateServer interface {
 	PlanPages(*PlanRequest, grpc.ServerStreamingServer[PlanResponse]) error
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(*UploadRequest, grpc.ServerStreamingServer[TransferProgress]) error
-	// Save is Plan and Upload in one call that cuts and puts at once: the agent
-	// offers each chunk it cuts that its last upload did not hold, the api
-	// answers each offer with a put or as held, and the agent puts it. At most
-	// 32 offers wait for their answer and put; a chunk cut past that waits sealed
-	// on disk while it has room and is offered once the cut is done, so the cut
-	// waits for answers only on a full disk.
-	// After the last offer come the plan's pages, the last one marked; the api
-	// answers it with the manifest put, and the agent writes the manifest last.
+	// Save is Plan and Upload in one call: the agent offers each chunk it cuts,
+	// the api answers with a put or as held, and after the plan's pages the
+	// agent writes the manifest last.
 	Save(grpc.BidiStreamingServer[SaveRequest, SaveResponse]) error
 	// Restore replaces the user state with the given manifest. The first message
 	// carries the key and the manifest; later messages carry pages of chunk URLs.

@@ -64,7 +64,7 @@ pub fn signal_process(pid: u32, signal: i32) -> io::Result<()> {
 pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
     let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: path is NUL-terminated, and statvfs writes st before the check below reads it.
+    // SAFETY: path is NUL-terminated, and st is valid for statvfs to write.
     if unsafe { libc::statvfs(path.as_ptr(), st.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }

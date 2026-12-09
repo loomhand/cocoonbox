@@ -519,13 +519,13 @@ func (x *SaveRequest) GetManifest() *PresignedPut {
 
 type SaveResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Chunks just cut, each waiting for a put or held; the agent holds at most 32 in memory.
+	// Chunks just cut, each waiting for a put or held.
 	Offers []*ChunkRef `protobuf:"bytes,1,rep,name=offers,proto3" json:"offers,omitempty"`
 	// A page of the plan, as PlanPages sends it.
 	Plan *PlanResponse `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`
 	// Set with the plan's last page.
 	Planned bool `protobuf:"varint,3,opt,name=planned,proto3" json:"planned,omitempty"`
-	// Puts done so far; total_bytes counts the puts answered so far, and the final message is finished.
+	// Puts done so far; finished is set on the last message.
 	Progress      *TransferProgress `protobuf:"bytes,4,opt,name=progress,proto3" json:"progress,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

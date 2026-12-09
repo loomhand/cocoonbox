@@ -269,7 +269,6 @@ impl StateEngine {
         let req = first_plan(&mut reqs).await?;
         let (keys, key_id) = keys_of(&req)?;
         unpin(&mut pinned).await;
-        // the agent.db copy goes here
         tokio::fs::create_dir_all(&self.work)
             .await
             .map_err(|e| format!("create {}: {e}", self.work.display()))?;
@@ -1545,9 +1544,7 @@ async fn seal_off_thread(keys: Arc<Keys>, id: String, chunk: Bytes) -> Result<Ve
         .map_err(|e| format!("seal task: {e}"))?
 }
 
-/// The chunks a Save cut and has not put. At most TRANSFERS are offered and not yet put, a slot each, so the api signs
-/// a put only as the agent can use it. The cut keeps an offered chunk in memory; when every slot is taken it seals the
-/// chunk into the spill while the disk keeps its reserve, to offer once the cut is done, and waits for a slot otherwise.
+/// The chunks a Save cut and has not put; at most TRANSFERS are offered at once.
 struct Offers {
     slots: Arc<Semaphore>,
     spill: PathBuf,
@@ -1639,7 +1636,6 @@ impl Offers {
             .map_err(|e| format!("offer slot: {e}"))
     }
 
-    // none when the disk would keep less than its reserve or the write fails, as on a full disk
     async fn spilled(&self, keys: &Arc<Keys>, id: &str, chunk: &Bytes) -> Option<PathBuf> {
         tokio::fs::create_dir_all(&self.spill).await.ok()?;
         let (free, total) = crate::sys::disk_space(&self.spill).ok()?;
@@ -2220,7 +2216,7 @@ enum Small {
     Unreadable,
 }
 
-/// Reads a small file whole, as `Chunker::remote` reads any file; a file grown past the pack limit is left to the chunker.
+/// Reads a small file whole; a file grown past the pack limit is left to the chunker.
 async fn read_small(toolhost: &rpc::Client, path: &Path) -> Result<Small, String> {
     for _ in 0..2 {
         let (before, mut reader) = toolhost.read_file(path, true).await?;

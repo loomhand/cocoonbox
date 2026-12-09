@@ -1710,7 +1710,6 @@ type pinnedPlan struct {
 	manifest []byte
 }
 
-// saveCall records one Save: its plan request, the chunks it offered and the ones it was told to put.
 type saveCall struct {
 	req     *agentv1.PlanRequest
 	offered []string

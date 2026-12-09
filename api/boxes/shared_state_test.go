@@ -574,7 +574,6 @@ func TestAStreamedFirstSaveCommitsNoChunkAGCDeletedUnderIt(t *testing.T) {
 		if action != "put" || key != p.chunk(hexID("c2")) {
 			return
 		}
-		// a gc a day on sees c1 as settled as a chunk an interrupted save left
 		once.Do(func() {
 			if _, err := layer.collect(t.Context(), alice, GCOptions{DeleteBatch: 1000}, time.Now().Add(gcGrace+time.Hour), everyBoxLive); err != nil {
 				t.Errorf("gc between the save's puts: %v", err)

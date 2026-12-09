@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	// the newest the api reads; 2 added packed files, whose shared chunk a path selects like any other
+	// 2 added packed files
 	manifestVersion = 2
 	nonceSize       = 12
 

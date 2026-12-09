@@ -846,12 +846,11 @@ type streamedSave struct {
 	consistency agentv1.Consistency
 	progress    dialer.ProgressFunc
 	stored      map[string]bool
-	// indexed is false until the save opens the user's first index, before its first put or at its plan.
+	// indexed reports whether the user's index exists.
 	indexed bool
-	// put holds the offered chunks the agent was told to put.
-	put   map[string]bool
-	rec   *snapshotRecord
-	final *agentv1.TransferProgress
+	put     map[string]bool
+	rec     *snapshotRecord
+	final   *agentv1.TransferProgress
 }
 
 func (s *streamedSave) answer(msg *agentv1.SaveResponse) (*agentv1.SaveRequest, error) {
@@ -930,7 +929,7 @@ func (s *streamedSave) openIndex() error {
 	return nil
 }
 
-// countNew counts the referenced chunks this save put; one neither stored nor offered is one the agent's last upload held and the store has since lost.
+// countNew counts the chunks this save put; one neither stored nor offered is lost from the store.
 func (s *streamedSave) countNew() error {
 	seen := map[string]bool{}
 	for _, c := range s.rec.Chunks {

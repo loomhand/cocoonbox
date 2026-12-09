@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::toolhost::state::Entry;
 
-/// Manifest format version; 2 added packed files, which an agent that reads only 1 would restore wrong.
+/// Manifest format version; 2 added packed files.
 pub const VERSION: u32 = 2;
 
 /// One snapshot; ownership is not stored because every file belongs to `user`.
@@ -35,7 +35,7 @@ pub struct FileRecord {
 }
 
 impl FileRecord {
-    /// Ids that change exactly when the file's bytes do: its chunks, or a packed file's own id, which is the chunk it would be alone.
+    /// Ids that change exactly when the file's bytes do.
     pub fn content(&self) -> &[String] {
         match &self.packed {
             Some(p) => std::slice::from_ref(&p.id),
