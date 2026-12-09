@@ -107,7 +107,7 @@ func (tl timeline) ids() []string {
 type chunkIndex struct {
 	KeyID  string   `json:"key_id"`
 	Chunks []string `json:"chunks"`
-	// Generation counts the gc rewrites that removed chunks.
+	// Generation moves twice per gc rewrite that removes chunks: before and after the deletes.
 	Generation int64 `json:"generation,omitzero"`
 	// Commits counts the saves that committed, so each commit changes the bytes and so the version a gc read.
 	Commits int64 `json:"commits,omitzero"`

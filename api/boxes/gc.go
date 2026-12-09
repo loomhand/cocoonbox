@@ -22,6 +22,8 @@ const (
 	retainDaily = 30 * 24 * time.Hour
 	// gcGrace outlasts any save, so the gc deletes no chunk, record or manifest a save still in flight wrote.
 	gcGrace = 24 * time.Hour
+
+	gcBumpTimeout = time.Minute
 )
 
 // GCOptions configures the retention and chunk collection passes.
@@ -261,7 +263,7 @@ func (l *stateLayer) compact(ctx context.Context, p statePath, next timeline, ke
 	}
 }
 
-// sweep marks the chunks of kept without a lock, then under the user lock marks the snapshots committed since outside purged boxes, writes the index without the garbage and deletes it.
+// sweep marks the chunks of kept without a lock, then under the user lock marks the snapshots committed since outside purged boxes, writes the index without the garbage, deletes the garbage and moves the index generation again, the last also after a failed or canceled delete.
 func (l *stateLayer) sweep(ctx context.Context, user string, opts GCOptions, now time.Time, kept map[string][]string, dropped map[string]map[string]bool, purged map[string]bool, r *gcReport) error {
 	p := statePath{user: user}
 	marked, seen := map[string]bool{}, map[string]map[string]bool{}
@@ -333,14 +335,23 @@ func (l *stateLayer) sweep(ctx context.Context, user string, opts GCOptions, now
 	if opts.DryRun {
 		return nil
 	}
-	// the index goes first: a save must never skip uploading a chunk that the deletes remove.
-	if found && len(garbage) > 0 {
-		next := chunkIndex{KeyID: idx.KeyID, Chunks: indexed, Generation: idx.Generation + 1, Commits: idx.Commits}
-		if err := l.retry(ctx, func() error { return l.writeVersion(ctx, p.index(), next, version) }); err != nil {
-			return err
-		}
+	// the index changes before and after the deletes: no save skips a chunk they remove, and no save that read the index during them commits.
+	if !found || len(garbage) == 0 {
+		return l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch)
 	}
-	return l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch)
+	next := chunkIndex{KeyID: idx.KeyID, Chunks: indexed, Generation: idx.Generation + 1, Commits: idx.Commits}
+	if err := l.retry(ctx, func() error { return l.writeVersion(ctx, p.index(), next, version) }); err != nil {
+		return err
+	}
+	deleted := l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch)
+	bumpCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gcBumpTimeout)
+	defer cancel()
+	return errors.Join(deleted, l.retry(bumpCtx, func() error {
+		return l.updateJSON(bumpCtx, p.index(), func(idx *chunkIndex, found bool) (bool, error) {
+			idx.Generation++
+			return found, nil
+		})
+	}))
 }
 
 // mark adds the chunks of p's snapshots ids to marked and records each id in seen.

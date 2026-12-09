@@ -1090,8 +1090,8 @@ func TestAGCPassBumpsTheIndexGenerationAndFailsASavePlannedBeforeIt(t *testing.T
 		t.Fatalf("collect during the save: %v", collected)
 	}
 	var idx chunkIndex
-	if gerr := getJSON(t.Context(), st, p.index(), &idx); gerr != nil || idx.Generation != 1 {
-		t.Fatalf("index after the gc pass = %+v, %v, want generation 1", idx, gerr)
+	if gerr := getJSON(t.Context(), st, p.index(), &idx); gerr != nil || idx.Generation != 2 {
+		t.Fatalf("index after the gc pass = %+v, %v, want generation 2", idx, gerr)
 	}
 	if !errors.Is(err, errIndexCollected) {
 		t.Errorf("save planned before the gc pass = %v, want errIndexCollected", err)
@@ -1604,7 +1604,7 @@ func (s *fakeStore) List(_ context.Context, prefix string) ([]store.Object, erro
 	return objects, nil
 }
 
-func (s *fakeStore) Delete(_ context.Context, keys []string) error {
+func (s *fakeStore) Delete(ctx context.Context, keys []string) error {
 	for _, key := range keys {
 		s.hook("delete", key)
 	}
@@ -1614,7 +1614,13 @@ func (s *fakeStore) Delete(_ context.Context, keys []string) error {
 		delete(s.objects, key)
 	}
 	s.deleted = append(s.deleted, keys...)
-	return nil
+	for _, key := range keys {
+		if s.failures[key] > 0 {
+			s.failures[key]--
+			return fmt.Errorf("delete %s: store unavailable", key)
+		}
+	}
+	return ctx.Err()
 }
 
 func (s *fakeStore) hook(op, key string) {
@@ -1658,8 +1664,11 @@ func (s *versionedStore) GetVersion(ctx context.Context, key string) ([]byte, st
 	return data, hexID(string(data)), nil
 }
 
-func (s *versionedStore) PutIf(_ context.Context, key string, data []byte, version string) error {
+func (s *versionedStore) PutIf(ctx context.Context, key string, data []byte, version string) error {
 	s.hook("putif", key)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.objects[key]
