@@ -56,6 +56,27 @@ pub fn signal_process(pid: u32, signal: i32) -> io::Result<()> {
     }
 }
 
+/// The bytes an unprivileged writer may still use on the filesystem holding `path`, and its size.
+#[allow(
+    clippy::useless_conversion,
+    reason = "fsblkcnt_t is u32 on macOS and u64 on Linux"
+)]
+pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is NUL-terminated, and st is valid for statvfs to write.
+    if unsafe { libc::statvfs(path.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs returned 0, so it filled st.
+    let st = unsafe { st.assume_init() };
+    let block = u64::from(st.f_frsize);
+    Ok((
+        u64::from(st.f_bavail) * block,
+        u64::from(st.f_blocks) * block,
+    ))
+}
+
 /// Opens `path` to read; a symlink at `path` fails the open.
 pub fn open_nofollow(path: &Path) -> io::Result<File> {
     File::options()

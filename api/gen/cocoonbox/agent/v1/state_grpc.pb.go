@@ -22,6 +22,7 @@ const (
 	State_Plan_FullMethodName         = "/cocoonbox.agent.v1.State/Plan"
 	State_PlanPages_FullMethodName    = "/cocoonbox.agent.v1.State/PlanPages"
 	State_Upload_FullMethodName       = "/cocoonbox.agent.v1.State/Upload"
+	State_Save_FullMethodName         = "/cocoonbox.agent.v1.State/Save"
 	State_Restore_FullMethodName      = "/cocoonbox.agent.v1.State/Restore"
 	State_RestorePaths_FullMethodName = "/cocoonbox.agent.v1.State/RestorePaths"
 )
@@ -44,6 +45,10 @@ type StateClient interface {
 	PlanPages(ctx context.Context, in *PlanRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[PlanResponse], error)
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TransferProgress], error)
+	// Save is Plan and Upload in one call: the agent offers each chunk it cuts,
+	// the api answers with a put or as held, and after the plan's pages the
+	// agent writes the manifest last.
+	Save(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SaveRequest, SaveResponse], error)
 	// Restore replaces the user state with the given manifest. The first message
 	// carries the key and the manifest; later messages carry pages of chunk URLs.
 	Restore(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RestoreRequest, TransferProgress], error)
@@ -109,9 +114,22 @@ func (c *stateClient) Upload(ctx context.Context, in *UploadRequest, opts ...grp
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type State_UploadClient = grpc.ServerStreamingClient[TransferProgress]
 
+func (c *stateClient) Save(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SaveRequest, SaveResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &State_ServiceDesc.Streams[2], State_Save_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[SaveRequest, SaveResponse]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type State_SaveClient = grpc.BidiStreamingClient[SaveRequest, SaveResponse]
+
 func (c *stateClient) Restore(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RestoreRequest, TransferProgress], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &State_ServiceDesc.Streams[2], State_Restore_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &State_ServiceDesc.Streams[3], State_Restore_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +142,7 @@ type State_RestoreClient = grpc.BidiStreamingClient[RestoreRequest, TransferProg
 
 func (c *stateClient) RestorePaths(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RestoreRequest, TransferProgress], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &State_ServiceDesc.Streams[3], State_RestorePaths_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &State_ServiceDesc.Streams[4], State_RestorePaths_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +171,10 @@ type StateServer interface {
 	PlanPages(*PlanRequest, grpc.ServerStreamingServer[PlanResponse]) error
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(*UploadRequest, grpc.ServerStreamingServer[TransferProgress]) error
+	// Save is Plan and Upload in one call: the agent offers each chunk it cuts,
+	// the api answers with a put or as held, and after the plan's pages the
+	// agent writes the manifest last.
+	Save(grpc.BidiStreamingServer[SaveRequest, SaveResponse]) error
 	// Restore replaces the user state with the given manifest. The first message
 	// carries the key and the manifest; later messages carry pages of chunk URLs.
 	Restore(grpc.BidiStreamingServer[RestoreRequest, TransferProgress]) error
@@ -178,6 +200,9 @@ func (UnimplementedStateServer) PlanPages(*PlanRequest, grpc.ServerStreamingServ
 }
 func (UnimplementedStateServer) Upload(*UploadRequest, grpc.ServerStreamingServer[TransferProgress]) error {
 	return status.Error(codes.Unimplemented, "method Upload not implemented")
+}
+func (UnimplementedStateServer) Save(grpc.BidiStreamingServer[SaveRequest, SaveResponse]) error {
+	return status.Error(codes.Unimplemented, "method Save not implemented")
 }
 func (UnimplementedStateServer) Restore(grpc.BidiStreamingServer[RestoreRequest, TransferProgress]) error {
 	return status.Error(codes.Unimplemented, "method Restore not implemented")
@@ -246,6 +271,13 @@ func _State_Upload_Handler(srv interface{}, stream grpc.ServerStream) error {
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type State_UploadServer = grpc.ServerStreamingServer[TransferProgress]
 
+func _State_Save_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(StateServer).Save(&grpc.GenericServerStream[SaveRequest, SaveResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type State_SaveServer = grpc.BidiStreamingServer[SaveRequest, SaveResponse]
+
 func _State_Restore_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(StateServer).Restore(&grpc.GenericServerStream[RestoreRequest, TransferProgress]{ServerStream: stream})
 }
@@ -282,6 +314,12 @@ var State_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "Upload",
 			Handler:       _State_Upload_Handler,
 			ServerStreams: true,
+		},
+		{
+			StreamName:    "Save",
+			Handler:       _State_Save_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
 		},
 		{
 			StreamName:    "Restore",

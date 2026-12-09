@@ -1574,6 +1574,106 @@ async fn plan(h: &Harness, consistency: pb::Consistency, parent: &str) -> pb::Pl
     try_plan(h, consistency, parent).await.unwrap()
 }
 
+#[derive(Debug, Default)]
+struct Saved {
+    snapshot_id: String,
+    offered: usize,
+    put: usize,
+}
+
+async fn block_spill(
+    h: &Harness,
+    client: &mut cocoonbox_agent::pb::state_client::StateClient<Channel>,
+) {
+    let keyless = client.plan(authed(pb::PlanRequest::default())).await;
+    assert_eq!(keyless.unwrap_err().code(), tonic::Code::InvalidArgument);
+    let work = h.dir.path().join("state/state");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("spill"), b"not a directory").unwrap();
+}
+
+fn save_start(parent: &str) -> pb::SaveRequest {
+    pb::SaveRequest {
+        plan: Some(pb::PlanRequest {
+            key: Some(state_key()),
+            consistency: pb::Consistency::Live.into(),
+            parent: parent.into(),
+        }),
+        ..Default::default()
+    }
+}
+
+async fn open_save(
+    client: &mut cocoonbox_agent::pb::state_client::StateClient<Channel>,
+    start: pb::SaveRequest,
+) -> (
+    tokio::sync::mpsc::Sender<pb::SaveRequest>,
+    tonic::Streaming<pb::SaveResponse>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    tx.send(start).await.unwrap();
+    let stream = client
+        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .await
+        .unwrap()
+        .into_inner();
+    (tx, stream)
+}
+
+async fn save(h: &Harness, base: &str, objects: &Objects, parent: &str) -> Saved {
+    let put = |id: &str| pb::PresignedPut {
+        chunk_id: id.into(),
+        url: format!("{base}/{id}"),
+    };
+    let work = h.home.parent().unwrap().join("state/state");
+    let (tx, mut stream) = open_save(&mut state_client(h).await, save_start(parent)).await;
+    let mut saved = Saved::default();
+    let mut last = None;
+    while let Some(msg) = stream.message().await.unwrap() {
+        if !msg.offers.is_empty() {
+            let mut reply = pb::SaveRequest::default();
+            for c in msg.offers {
+                saved.offered += 1;
+                if objects.lock().unwrap().contains_key(&c.id) {
+                    reply.held.push(c.id);
+                } else {
+                    saved.put += 1;
+                    reply.puts.push(put(&c.id));
+                }
+            }
+            tx.send(reply).await.unwrap();
+        }
+        if let Some(page) = msg.plan
+            && !page.snapshot_id.is_empty()
+        {
+            saved.snapshot_id = page.snapshot_id;
+        }
+        if msg.planned {
+            let spooled: Vec<_> = std::fs::read_dir(&work)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .filter(|n| n.to_string_lossy().starts_with("spool"))
+                .collect();
+            assert!(spooled.is_empty(), "{spooled:?}");
+            tx.send(pb::SaveRequest {
+                manifest: Some(put(&saved.snapshot_id)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        if msg.progress.is_some() {
+            last = msg.progress;
+        }
+    }
+    let last = last.unwrap();
+    assert!(last.finished);
+    assert_eq!(last.manifest_id, saved.snapshot_id);
+    assert_eq!(last.done_chunks as usize, saved.put);
+    assert!(objects.lock().unwrap().contains_key(&saved.snapshot_id));
+    saved
+}
+
 async fn try_plan(
     h: &Harness,
     consistency: pb::Consistency,
@@ -5331,7 +5431,208 @@ async fn state_round_trip_is_incremental_and_restores_files_and_agent_db() {
 }
 
 #[tokio::test]
-async fn plan_pages_answers_what_plan_answers_in_pages_of_2048() {
+async fn save_puts_what_the_store_lacks_as_it_cuts_and_spools_nothing() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    let big = noise(9 << 20, 11);
+    std::fs::create_dir_all(h.home.join("Documents")).unwrap();
+    std::fs::write(h.home.join("Documents/big.bin"), &big).unwrap();
+    std::fs::write(h.workspace.join("notes.txt"), b"first").unwrap();
+
+    let first = save(&h, &base, &objects, "").await;
+    assert!(first.put > 2, "{first:?}");
+    assert_eq!(first.put, first.offered);
+
+    std::fs::write(h.workspace.join("notes.txt"), b"second").unwrap();
+    let second = save(&h, &base, &objects, &first.snapshot_id).await;
+    assert!(second.offered <= 2, "incremental offered {second:?}");
+    let whole = save(&h, &base, &objects, "").await;
+    assert!(whole.offered > second.offered, "{whole:?}");
+    assert_eq!(whole.put, 0, "the store held every chunk: {whole:?}");
+
+    std::fs::write(h.workspace.join("notes.txt"), b"third").unwrap();
+    std::fs::remove_file(h.home.join("Documents/big.bin")).unwrap();
+    let done = restore(&h, &base, &objects, &second.snapshot_id)
+        .await
+        .unwrap();
+    assert!(done.finished);
+    assert_eq!(
+        std::fs::read(h.home.join("Documents/big.bin")).unwrap(),
+        big
+    );
+    assert_eq!(
+        std::fs::read(h.workspace.join("notes.txt")).unwrap(),
+        b"second"
+    );
+}
+
+#[tokio::test]
+async fn a_quiesced_save_ends_its_pause_with_the_cut_and_offers_its_spill_32_at_a_time() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    let big = noise(48 << 20, 5);
+    std::fs::write(h.workspace.join("big.bin"), &big).unwrap();
+    let spill = h.dir.path().join("state/state/spill");
+    let mut mcp = McpClient::connect(&h).await;
+    let mut start = save_start("");
+    start.plan.as_mut().unwrap().consistency = pb::Consistency::Quiesced.into();
+    let (tx, mut stream) = open_save(&mut state_client(&h).await, start).await;
+    let mut waiting = Vec::new();
+    while waiting.len() < 32 {
+        let msg = stream.message().await.unwrap().unwrap();
+        waiting.extend(msg.offers.into_iter().map(|c| c.id));
+    }
+    let ran = tokio::time::timeout(
+        Duration::from_secs(30),
+        mcp.call("shell", json!({"command": "echo ran"})),
+    )
+    .await
+    .expect("the pause outlived the cut, waiting on unanswered offers");
+    assert_eq!(ran["isError"], false, "{ran}");
+    let more = tokio::time::timeout(Duration::from_secs(1), stream.message()).await;
+    assert!(
+        more.is_err(),
+        "a 33rd offer came before an answer: {more:?}"
+    );
+    assert!(std::fs::read_dir(&spill).unwrap().count() > 0);
+
+    let put = |id: &str| pb::PresignedPut {
+        chunk_id: id.into(),
+        url: format!("{base}/{id}"),
+    };
+    let (mut offered, mut snapshot_id, mut last) = (waiting.len(), String::new(), None);
+    loop {
+        if !waiting.is_empty() {
+            let puts = waiting.drain(..).map(|id| put(&id)).collect();
+            tx.send(pb::SaveRequest {
+                puts,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        let Some(msg) = stream.message().await.unwrap() else {
+            break;
+        };
+        offered += msg.offers.len();
+        waiting.extend(msg.offers.into_iter().map(|c| c.id));
+        assert!(
+            waiting.len() <= 32,
+            "{} offers wait for an answer",
+            waiting.len()
+        );
+        if let Some(page) = msg.plan
+            && !page.snapshot_id.is_empty()
+        {
+            snapshot_id = page.snapshot_id;
+        }
+        if msg.planned {
+            tx.send(pb::SaveRequest {
+                manifest: Some(put(&snapshot_id)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        last = msg.progress.or(last);
+    }
+    let last = last.unwrap();
+    assert!(last.finished);
+    assert_eq!(last.done_chunks as usize, offered);
+    assert!(!spill.exists(), "the save left its spill");
+
+    std::fs::remove_file(h.workspace.join("big.bin")).unwrap();
+    assert!(
+        restore(&h, &base, &objects, &snapshot_id)
+            .await
+            .unwrap()
+            .finished
+    );
+    assert_eq!(std::fs::read(h.workspace.join("big.bin")).unwrap(), big);
+}
+
+#[tokio::test]
+async fn a_save_that_cannot_spill_cuts_no_further_while_32_offers_wait_for_an_answer() {
+    let h = Harness::start(Vec::new()).await;
+    std::fs::write(h.workspace.join("big.bin"), noise(96 << 20, 5)).unwrap();
+    let mut client = state_client(&h).await;
+    block_spill(&h, &mut client).await;
+    let (_tx, mut stream) = open_save(&mut client, save_start("")).await;
+    let mut offered = 0;
+    while offered < 32 {
+        offered += stream.message().await.unwrap().unwrap().offers.len();
+    }
+    let more = tokio::time::timeout(Duration::from_secs(2), stream.message()).await;
+    assert!(more.is_err(), "a 33rd offer came: {more:?}");
+    assert_eq!(offered, 32);
+}
+
+#[tokio::test]
+async fn a_save_that_fails_while_it_chunks_agent_db_leaves_no_copy_of_it() {
+    let h = Harness::start(Vec::new()).await;
+    for i in 0..32 {
+        std::fs::write(
+            h.workspace.join(format!("f{i}.bin")),
+            noise(256 << 10, i + 10),
+        )
+        .unwrap();
+    }
+    let copies = || {
+        std::fs::read_dir(h.dir.path().join("state/state"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("agent-db-"))
+            .count()
+    };
+    let mut client = state_client(&h).await;
+    block_spill(&h, &mut client).await;
+    let (tx, mut stream) = open_save(&mut client, save_start("")).await;
+    let mut offered = 0;
+    while offered < 32 {
+        offered += stream.message().await.unwrap().unwrap().offers.len();
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while copies() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the cut never reached agent.db with 32 offers unanswered");
+    drop(tx);
+    while let Ok(Some(_)) = stream.message().await {}
+    assert_eq!(copies(), 0, "the failed save left its agent.db copy");
+}
+
+#[tokio::test]
+async fn save_refuses_a_put_for_a_chunk_it_did_not_offer() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, _) = fake_store().await;
+    std::fs::write(h.workspace.join("notes.txt"), b"first").unwrap();
+    let (tx, mut stream) = open_save(&mut state_client(&h).await, save_start("")).await;
+    let first = stream.message().await.unwrap().unwrap();
+    assert!(!first.offers.is_empty(), "{first:?}");
+    tx.send(pb::SaveRequest {
+        puts: vec![pb::PresignedPut {
+            chunk_id: "stranger".into(),
+            url: format!("{base}/stranger"),
+        }],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let err = loop {
+        match stream.message().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the save ended without an error"),
+            Err(e) => break e,
+        }
+    };
+    assert!(err.message().contains("stranger"), "{err:?}");
+}
+
+#[tokio::test]
+async fn plan_pages_answers_what_plan_answers() {
     let h = Harness::start(Vec::new()).await;
     let dir = h.workspace.join("many");
     std::fs::create_dir_all(&dir).unwrap();
@@ -5353,8 +5654,7 @@ async fn plan_pages_answers_what_plan_answers_in_pages_of_2048() {
     while let Some(page) = stream.message().await.unwrap() {
         pages.push(page);
     }
-    let sizes: Vec<usize> = pages.iter().map(|p| p.chunks.len()).collect();
-    assert_eq!(sizes, [2048, whole.chunks.len() - 2048]);
+    assert!(pages.iter().all(|p| p.chunks.len() <= 2048), "{pages:?}");
     assert_eq!(pages[0].files, whole.files);
     let ids = |chunks: &[pb::ChunkRef]| {
         let mut ids: Vec<String> = chunks.iter().map(|c| c.id.clone()).collect();
@@ -5609,7 +5909,7 @@ async fn restore_runs_as_many_gets_at_once_as_transfers_allow() {
     for i in 0..transfers * 3 {
         std::fs::write(
             h.workspace.join(format!("f{i}.bin")),
-            noise(2_000, i as u64 + 1),
+            noise(300_000, i as u64 + 1),
         )
         .unwrap();
     }
@@ -5781,9 +6081,9 @@ async fn plan_reuses_unchanged_files_and_rereads_a_rewrite_that_keeps_size_and_m
     let h = Harness::start(Vec::new()).await;
     let (base, objects) = fake_store().await;
     let a = h.workspace.join("a.txt");
-    std::fs::write(&a, noise(10_000, 1)).unwrap();
-    std::fs::write(h.workspace.join("b.txt"), noise(10_000, 2)).unwrap();
-    std::fs::write(h.workspace.join("c.txt"), noise(10_000, 3)).unwrap();
+    std::fs::write(&a, noise(300_000, 1)).unwrap();
+    std::fs::write(h.workspace.join("b.txt"), noise(300_000, 2)).unwrap();
+    std::fs::write(h.workspace.join("c.txt"), noise(300_000, 3)).unwrap();
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let first = plan(&h, pb::Consistency::Live, "").await;
     upload_missing(&h, &base, &objects, &first).await;
@@ -5801,7 +6101,7 @@ async fn plan_reuses_unchanged_files_and_rereads_a_rewrite_that_keeps_size_and_m
     );
 
     let mtime = std::fs::metadata(&a).unwrap().modified().unwrap();
-    std::fs::write(&a, noise(10_000, 4)).unwrap();
+    std::fs::write(&a, noise(300_000, 4)).unwrap();
     std::fs::File::options()
         .write(true)
         .open(&a)
@@ -5850,7 +6150,7 @@ async fn plan_reuses_unchanged_files_and_rereads_a_rewrite_that_keeps_size_and_m
     restore(&h, &base, &objects, &second.snapshot_id)
         .await
         .unwrap();
-    assert_eq!(std::fs::read(&a).unwrap(), noise(10_000, 4));
+    assert_eq!(std::fs::read(&a).unwrap(), noise(300_000, 4));
 }
 
 #[tokio::test]
@@ -5859,7 +6159,7 @@ async fn a_plan_right_after_a_restore_reads_no_file_the_restore_wrote() {
     let (base, objects) = fake_store().await;
     let names = ["a.txt", "b.txt", "c.txt", "d.bin"];
     for (i, name) in names.iter().enumerate() {
-        let size = if i == 3 { 3 << 20 } else { 10_000 };
+        let size = if i == 3 { 3 << 20 } else { 300_000 };
         std::fs::write(h.workspace.join(name), noise(size, 70 + i as u64)).unwrap();
     }
     let db = rusqlite::Connection::open(h.workspace.join("e.db")).unwrap();
@@ -5925,7 +6225,7 @@ async fn a_plan_after_a_restore_uploads_exactly_the_files_changed_since() {
     let h = Harness::start(Vec::new()).await;
     let (base, objects) = fake_store().await;
     for (name, seed) in [("a.txt", 81), ("b.txt", 82), ("c.txt", 83)] {
-        std::fs::write(h.workspace.join(name), noise(10_000, seed)).unwrap();
+        std::fs::write(h.workspace.join(name), noise(300_000, seed)).unwrap();
     }
     let first = plan(&h, pb::Consistency::Live, "").await;
     upload_missing(&h, &base, &objects, &first).await;
@@ -5933,10 +6233,10 @@ async fn a_plan_after_a_restore_uploads_exactly_the_files_changed_since() {
         .await
         .unwrap();
 
-    std::fs::write(h.workspace.join("a.txt"), noise(10_000, 84)).unwrap();
+    std::fs::write(h.workspace.join("a.txt"), noise(300_000, 84)).unwrap();
     let b = h.workspace.join("b.txt");
     let mtime = std::fs::metadata(&b).unwrap().modified().unwrap();
-    std::fs::write(&b, noise(10_000, 85)).unwrap();
+    std::fs::write(&b, noise(300_000, 85)).unwrap();
     std::fs::File::options()
         .write(true)
         .open(&b)
@@ -5972,9 +6272,9 @@ async fn a_plan_after_a_restore_uploads_exactly_the_files_changed_since() {
         .unwrap();
     assert_eq!(
         std::fs::read(h.workspace.join("a.txt")).unwrap(),
-        noise(10_000, 84)
+        noise(300_000, 84)
     );
-    assert_eq!(std::fs::read(&b).unwrap(), noise(10_000, 85));
+    assert_eq!(std::fs::read(&b).unwrap(), noise(300_000, 85));
 }
 
 #[tokio::test]
@@ -6042,6 +6342,321 @@ async fn restore_fetches_a_chunk_shared_by_several_files_once() {
         .filter(|n| n.to_string_lossy().starts_with("restore-"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+fn small_tree(root: &Path, n: usize, seed: u64) {
+    for i in 0..n {
+        let dir = root.join(format!("d{}/s{}", i % 17, i % 5));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("f{i}.txt")),
+            noise(1 + (i * 37) % 20_000, seed + i as u64),
+        )
+        .unwrap();
+    }
+}
+
+fn tree_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, u32, u128)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            out.push((
+                path.strip_prefix(root).unwrap().to_path_buf(),
+                std::fs::read(&path).unwrap(),
+                meta.permissions().mode() & 0o7777,
+                mtime,
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn record_of<'a>(m: &'a Value, path: &str) -> &'a Value {
+    m["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn small_files_restore_from_a_few_packs_with_their_modes_and_mtimes() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    let tree = h.workspace.join("tree");
+    small_tree(&tree, 600, 100);
+    std::fs::set_permissions(tree.join("d0/s0/f0.txt"), PermissionsExt::from_mode(0o751)).unwrap();
+    std::fs::write(tree.join("empty"), b"").unwrap();
+    let planned = plan(&h, pb::Consistency::Live, "").await;
+    upload_missing(&h, &base, &objects, &planned).await;
+    assert!(
+        planned.chunks.len() < 40,
+        "600 small files in {} chunks",
+        planned.chunks.len()
+    );
+    let m = manifest_of(&objects, &planned.snapshot_id);
+    assert!(record_of(&m, "tree/d0/s0/f0.txt")["packed"].is_object());
+    assert!(record_of(&m, "tree/empty").get("packed").is_none());
+    let saved = tree_state(&tree);
+    std::fs::remove_dir_all(&tree).unwrap();
+
+    let done = restore(&h, &base, &objects, &planned.snapshot_id)
+        .await
+        .unwrap();
+    assert!(done.finished);
+    assert_eq!(
+        done.done_chunks, done.total_chunks,
+        "each pack is fetched once"
+    );
+    assert_eq!(tree_state(&tree), saved);
+
+    let next = plan(&h, pb::Consistency::Live, &planned.snapshot_id).await;
+    assert_eq!(next.changed_files, Some(0), "{next:?}");
+    assert_eq!(
+        upload_missing(&h, &base, &objects, &next).await,
+        0,
+        "a plan right after a restore reuses every pack"
+    );
+    let after = manifest_of(&objects, &next.snapshot_id);
+    let files = |m: &Value| -> Vec<Value> {
+        m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["kind"] == "file")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(files(&after), files(&m));
+}
+
+#[tokio::test]
+async fn a_plan_uploads_only_the_pack_of_a_changed_small_file_and_reuses_the_rest_unread() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    small_tree(&h.workspace.join("tree"), 600, 200);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let first = plan(&h, pb::Consistency::Live, "").await;
+    upload_missing(&h, &base, &objects, &first).await;
+    let m1 = manifest_of(&objects, &first.snapshot_id);
+    let pack_of = |m: &Value, path: &str| record_of(m, path)["chunks"][0].clone();
+    let members = |m: &Value, pack: &Value| -> Vec<String> {
+        m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["packed"].is_object() && f["chunks"][0] == *pack)
+            .map(|f| f["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let edited = "tree/d3/s3/f3.txt";
+    let len = std::fs::metadata(h.workspace.join(edited)).unwrap().len() as usize;
+    std::fs::write(h.workspace.join(edited), noise(len, 999)).unwrap();
+    let changed_pack = pack_of(&m1, edited);
+    let untouched = pack_of(&m1, "tree/d9/s4/f9.txt");
+    assert_ne!(untouched, changed_pack);
+    let stand_in = pack_of(&m1, "tree/d0/s0/f0.txt");
+    assert!(stand_in != untouched && stand_in != changed_pack);
+    let known = h
+        .home
+        .parent()
+        .unwrap()
+        .join("state/state/known-chunks.json");
+    let mut forged: Value = serde_json::from_slice(&std::fs::read(&known).unwrap()).unwrap();
+    for path in members(&m1, &untouched) {
+        forged["files"][format!("workspace/{path}")]["chunks"][0][0] = stand_in.clone();
+    }
+    std::fs::write(&known, serde_json::to_vec(&forged).unwrap()).unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let second = plan(&h, pb::Consistency::Live, &first.snapshot_id).await;
+    assert_eq!(second.changed_files, Some(1), "{second:?}");
+    let missing: HashSet<String> = {
+        let have = objects.lock().unwrap();
+        second
+            .chunks
+            .iter()
+            .filter(|c| !have.contains_key(&c.id))
+            .map(|c| c.id.clone())
+            .collect()
+    };
+    upload_missing(&h, &base, &objects, &second).await;
+    let m2 = manifest_of(&objects, &second.snapshot_id);
+    let new_pack = pack_of(&m2, edited);
+    assert!(missing.contains(new_pack.as_str().unwrap()), "{missing:?}");
+    let db: HashSet<String> = m2["agent_db"]["chunks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        missing.iter().all(|id| *id == new_pack || db.contains(id)),
+        "only the changed pack and agent.db go up: {missing:?}"
+    );
+    assert_eq!(members(&m2, &new_pack), members(&m1, &changed_pack));
+    for path in members(&m1, &changed_pack) {
+        let same = record_of(&m2, &path)["packed"]["id"] == record_of(&m1, &path)["packed"]["id"];
+        assert_eq!(
+            same,
+            path != edited,
+            "{path} keeps its own id unless it changed"
+        );
+    }
+    for path in members(&m1, &untouched) {
+        assert_eq!(
+            pack_of(&m2, &path),
+            stand_in,
+            "{path} was reused unread with the recorded pack"
+        );
+    }
+    for f in m1["files"].as_array().unwrap() {
+        let path = f["path"].as_str().unwrap();
+        if f["packed"].is_object() && f["chunks"][0] != changed_pack && f["chunks"][0] != untouched
+        {
+            assert_eq!(record_of(&m2, path), f, "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_version_1_snapshot_restores_and_its_next_plan_packs_the_same_bytes() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    let tree = h.workspace.join("tree");
+    small_tree(&tree, 300, 500);
+    std::fs::write(tree.join("twin-a"), noise(3_000, 9)).unwrap();
+    std::fs::write(tree.join("twin-b"), noise(3_000, 9)).unwrap();
+    std::fs::write(h.workspace.join("big.bin"), noise(300_000, 300)).unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let planned = plan(&h, pb::Consistency::Live, "").await;
+    upload_missing(&h, &base, &objects, &planned).await;
+
+    let keys = cocoonbox_agent::state::crypto::Keys::derive(&state_key().key).unwrap();
+    let mut m = manifest_of(&objects, &planned.snapshot_id);
+    m["version"] = 1.into();
+    for f in m["files"].as_array_mut().unwrap() {
+        if f.get("packed").is_none() {
+            continue;
+        }
+        let root = if f["root"] == "home" {
+            &h.home
+        } else {
+            &h.workspace
+        };
+        let data = std::fs::read(root.join(f["path"].as_str().unwrap())).unwrap();
+        let id = keys.id(&data).unwrap();
+        assert_eq!(
+            f["packed"]["id"],
+            id.as_str(),
+            "a packed file's id is its chunk alone"
+        );
+        objects
+            .lock()
+            .unwrap()
+            .insert(id.clone(), keys.seal(&id, &data).unwrap());
+        f["chunks"] = json!([id]);
+        f.as_object_mut().unwrap().remove("packed");
+    }
+    assert_eq!(chunks_of(&m, "tree/twin-a"), chunks_of(&m, "tree/twin-b"));
+    let plain = serde_json::to_vec(&m).unwrap();
+    let old = keys.id(&plain).unwrap();
+    objects
+        .lock()
+        .unwrap()
+        .insert(old.clone(), keys.seal(&old, &plain).unwrap());
+    let saved = tree_state(&tree);
+    std::fs::remove_dir_all(&tree).unwrap();
+    std::fs::remove_file(h.workspace.join("big.bin")).unwrap();
+
+    let done = restore(&h, &base, &objects, &old).await.unwrap();
+    assert!(done.finished);
+    assert_eq!(tree_state(&tree), saved);
+    assert_eq!(
+        std::fs::read(h.workspace.join("big.bin")).unwrap(),
+        noise(300_000, 300)
+    );
+
+    let next = plan(&h, pb::Consistency::Live, &old).await;
+    assert_eq!(next.changed_files, Some(0), "{next:?}");
+    upload_missing(&h, &base, &objects, &next).await;
+    let m2 = manifest_of(&objects, &next.snapshot_id);
+    for f in m["files"].as_array().unwrap() {
+        let path = f["path"].as_str().unwrap();
+        if path.starts_with("tree/") && f["kind"] == "file" {
+            assert_eq!(
+                record_of(&m2, path)["packed"]["id"],
+                f["chunks"][0],
+                "{path} is packed with the bytes it had"
+            );
+        }
+    }
+    assert_eq!(chunks_of(&m2, "big.bin"), chunks_of(&m, "big.bin"));
+}
+
+#[tokio::test]
+async fn a_pack_across_both_roots_restores_into_each() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    for (root, seed) in [(&h.home, 10), (&h.workspace, 20)] {
+        for i in 0..3 {
+            std::fs::write(root.join(format!("zz{i}.txt")), noise(100, seed + i)).unwrap();
+        }
+    }
+    let planned = plan(&h, pb::Consistency::Live, "").await;
+    upload_missing(&h, &base, &objects, &planned).await;
+    let m = manifest_of(&objects, &planned.snapshot_id);
+    let pack = |root: &str| {
+        m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["root"] == root && f["path"] == "zz2.txt")
+            .unwrap()["chunks"]
+            .clone()
+    };
+    assert_eq!(
+        pack("home"),
+        pack("workspace"),
+        "the last home files and the first workspace files share a pack"
+    );
+    for root in [&h.home, &h.workspace] {
+        for i in 0..3 {
+            std::fs::remove_file(root.join(format!("zz{i}.txt"))).unwrap();
+        }
+    }
+
+    let done = restore(&h, &base, &objects, &planned.snapshot_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        done.done_chunks, done.total_chunks,
+        "the shared pack is fetched once"
+    );
+    for (root, seed) in [(&h.home, 10), (&h.workspace, 20)] {
+        for i in 0..3 {
+            assert_eq!(
+                std::fs::read(root.join(format!("zz{i}.txt"))).unwrap(),
+                noise(100, seed + i)
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -37,8 +37,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_BASIC_INFO, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_FULL_DIR_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
     FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, FileFullDirectoryInfo,
-    FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    MOVE_FILE_FLAGS, MoveFileExW, WRITE_DAC, WRITE_OWNER,
+    FileFullDirectoryRestartInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, MOVE_FILE_FLAGS, MoveFileExW, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole, STD_ERROR_HANDLE,
@@ -419,6 +419,21 @@ pub fn os_name() -> Option<String> {
         Some(version) => format!("{product} {version}"),
         None => product.to_owned(),
     })
+}
+
+/// The bytes this user may still use on the volume holding `path`, and its size.
+pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
+    let (mut free, mut total) = (0u64, 0u64);
+    // SAFETY: the string is NUL-terminated, and both outputs outlive the call.
+    unsafe {
+        GetDiskFreeSpaceExW(
+            &HSTRING::from(path),
+            Some(&raw mut free),
+            Some(&raw mut total),
+            None,
+        )
+    }?;
+    Ok((free, total))
 }
 
 /// Opens the directory at `path` to read.

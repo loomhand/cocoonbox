@@ -445,6 +445,150 @@ func (x *UploadRequest) GetManifest() *PresignedPut {
 	return nil
 }
 
+type SaveRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The first message only.
+	Plan *PlanRequest `protobuf:"bytes,1,opt,name=plan,proto3" json:"plan,omitempty"`
+	// Offered chunks the store lacks.
+	Puts []*PresignedPut `protobuf:"bytes,2,rep,name=puts,proto3" json:"puts,omitempty"`
+	// Offered chunks the store already holds.
+	Held []string `protobuf:"bytes,3,rep,name=held,proto3" json:"held,omitempty"`
+	// The answer to the plan's last page.
+	Manifest      *PresignedPut `protobuf:"bytes,4,opt,name=manifest,proto3" json:"manifest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SaveRequest) Reset() {
+	*x = SaveRequest{}
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SaveRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SaveRequest) ProtoMessage() {}
+
+func (x *SaveRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SaveRequest.ProtoReflect.Descriptor instead.
+func (*SaveRequest) Descriptor() ([]byte, []int) {
+	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SaveRequest) GetPlan() *PlanRequest {
+	if x != nil {
+		return x.Plan
+	}
+	return nil
+}
+
+func (x *SaveRequest) GetPuts() []*PresignedPut {
+	if x != nil {
+		return x.Puts
+	}
+	return nil
+}
+
+func (x *SaveRequest) GetHeld() []string {
+	if x != nil {
+		return x.Held
+	}
+	return nil
+}
+
+func (x *SaveRequest) GetManifest() *PresignedPut {
+	if x != nil {
+		return x.Manifest
+	}
+	return nil
+}
+
+type SaveResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Chunks just cut, each waiting for a put or held.
+	Offers []*ChunkRef `protobuf:"bytes,1,rep,name=offers,proto3" json:"offers,omitempty"`
+	// A page of the plan, as PlanPages sends it.
+	Plan *PlanResponse `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`
+	// Set with the plan's last page.
+	Planned bool `protobuf:"varint,3,opt,name=planned,proto3" json:"planned,omitempty"`
+	// Puts done so far; finished is set on the last message.
+	Progress      *TransferProgress `protobuf:"bytes,4,opt,name=progress,proto3" json:"progress,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SaveResponse) Reset() {
+	*x = SaveResponse{}
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SaveResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SaveResponse) ProtoMessage() {}
+
+func (x *SaveResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SaveResponse.ProtoReflect.Descriptor instead.
+func (*SaveResponse) Descriptor() ([]byte, []int) {
+	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *SaveResponse) GetOffers() []*ChunkRef {
+	if x != nil {
+		return x.Offers
+	}
+	return nil
+}
+
+func (x *SaveResponse) GetPlan() *PlanResponse {
+	if x != nil {
+		return x.Plan
+	}
+	return nil
+}
+
+func (x *SaveResponse) GetPlanned() bool {
+	if x != nil {
+		return x.Planned
+	}
+	return false
+}
+
+func (x *SaveResponse) GetProgress() *TransferProgress {
+	if x != nil {
+		return x.Progress
+	}
+	return nil
+}
+
 type PresignedGet struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ChunkId       string                 `protobuf:"bytes,1,opt,name=chunk_id,json=chunkId,proto3" json:"chunk_id,omitempty"`
@@ -455,7 +599,7 @@ type PresignedGet struct {
 
 func (x *PresignedGet) Reset() {
 	*x = PresignedGet{}
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[6]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -467,7 +611,7 @@ func (x *PresignedGet) String() string {
 func (*PresignedGet) ProtoMessage() {}
 
 func (x *PresignedGet) ProtoReflect() protoreflect.Message {
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[6]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -480,7 +624,7 @@ func (x *PresignedGet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresignedGet.ProtoReflect.Descriptor instead.
 func (*PresignedGet) Descriptor() ([]byte, []int) {
-	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{6}
+	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PresignedGet) GetChunkId() string {
@@ -512,7 +656,7 @@ type RestoreRequest struct {
 
 func (x *RestoreRequest) Reset() {
 	*x = RestoreRequest{}
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[7]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -524,7 +668,7 @@ func (x *RestoreRequest) String() string {
 func (*RestoreRequest) ProtoMessage() {}
 
 func (x *RestoreRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[7]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -537,7 +681,7 @@ func (x *RestoreRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreRequest.ProtoReflect.Descriptor instead.
 func (*RestoreRequest) Descriptor() ([]byte, []int) {
-	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{7}
+	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *RestoreRequest) GetKey() *StateKey {
@@ -580,7 +724,7 @@ type RestoreScope struct {
 
 func (x *RestoreScope) Reset() {
 	*x = RestoreScope{}
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[8]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -592,7 +736,7 @@ func (x *RestoreScope) String() string {
 func (*RestoreScope) ProtoMessage() {}
 
 func (x *RestoreScope) ProtoReflect() protoreflect.Message {
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[8]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -605,7 +749,7 @@ func (x *RestoreScope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreScope.ProtoReflect.Descriptor instead.
 func (*RestoreScope) Descriptor() ([]byte, []int) {
-	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{8}
+	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RestoreScope) GetPaths() []string {
@@ -639,7 +783,7 @@ type TransferProgress struct {
 
 func (x *TransferProgress) Reset() {
 	*x = TransferProgress{}
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[9]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -651,7 +795,7 @@ func (x *TransferProgress) String() string {
 func (*TransferProgress) ProtoMessage() {}
 
 func (x *TransferProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[9]
+	mi := &file_cocoonbox_agent_v1_state_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -664,7 +808,7 @@ func (x *TransferProgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferProgress.ProtoReflect.Descriptor instead.
 func (*TransferProgress) Descriptor() ([]byte, []int) {
-	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{9}
+	return file_cocoonbox_agent_v1_state_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *TransferProgress) GetDoneBytes() uint64 {
@@ -748,7 +892,17 @@ const file_cocoonbox_agent_v1_state_proto_rawDesc = "" +
 	"snapshotId\x12.\n" +
 	"\x03key\x18\x02 \x01(\v2\x1c.cocoonbox.agent.v1.StateKeyR\x03key\x124\n" +
 	"\x04puts\x18\x03 \x03(\v2 .cocoonbox.agent.v1.PresignedPutR\x04puts\x12<\n" +
-	"\bmanifest\x18\x04 \x01(\v2 .cocoonbox.agent.v1.PresignedPutR\bmanifest\";\n" +
+	"\bmanifest\x18\x04 \x01(\v2 .cocoonbox.agent.v1.PresignedPutR\bmanifest\"\xca\x01\n" +
+	"\vSaveRequest\x123\n" +
+	"\x04plan\x18\x01 \x01(\v2\x1f.cocoonbox.agent.v1.PlanRequestR\x04plan\x124\n" +
+	"\x04puts\x18\x02 \x03(\v2 .cocoonbox.agent.v1.PresignedPutR\x04puts\x12\x12\n" +
+	"\x04held\x18\x03 \x03(\tR\x04held\x12<\n" +
+	"\bmanifest\x18\x04 \x01(\v2 .cocoonbox.agent.v1.PresignedPutR\bmanifest\"\xd6\x01\n" +
+	"\fSaveResponse\x124\n" +
+	"\x06offers\x18\x01 \x03(\v2\x1c.cocoonbox.agent.v1.ChunkRefR\x06offers\x124\n" +
+	"\x04plan\x18\x02 \x01(\v2 .cocoonbox.agent.v1.PlanResponseR\x04plan\x12\x18\n" +
+	"\aplanned\x18\x03 \x01(\bR\aplanned\x12@\n" +
+	"\bprogress\x18\x04 \x01(\v2$.cocoonbox.agent.v1.TransferProgressR\bprogress\";\n" +
 	"\fPresignedGet\x12\x19\n" +
 	"\bchunk_id\x18\x01 \x01(\tR\achunkId\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\"\xec\x01\n" +
@@ -775,11 +929,12 @@ const file_cocoonbox_agent_v1_state_proto_rawDesc = "" +
 	"\vConsistency\x12\x1b\n" +
 	"\x17CONSISTENCY_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10CONSISTENCY_LIVE\x10\x01\x12\x18\n" +
-	"\x14CONSISTENCY_QUIESCED\x10\x022\xb0\x03\n" +
+	"\x14CONSISTENCY_QUIESCED\x10\x022\xff\x03\n" +
 	"\x05State\x12I\n" +
 	"\x04Plan\x12\x1f.cocoonbox.agent.v1.PlanRequest\x1a .cocoonbox.agent.v1.PlanResponse\x12P\n" +
 	"\tPlanPages\x12\x1f.cocoonbox.agent.v1.PlanRequest\x1a .cocoonbox.agent.v1.PlanResponse0\x01\x12S\n" +
-	"\x06Upload\x12!.cocoonbox.agent.v1.UploadRequest\x1a$.cocoonbox.agent.v1.TransferProgress0\x01\x12W\n" +
+	"\x06Upload\x12!.cocoonbox.agent.v1.UploadRequest\x1a$.cocoonbox.agent.v1.TransferProgress0\x01\x12M\n" +
+	"\x04Save\x12\x1f.cocoonbox.agent.v1.SaveRequest\x1a .cocoonbox.agent.v1.SaveResponse(\x010\x01\x12W\n" +
 	"\aRestore\x12\".cocoonbox.agent.v1.RestoreRequest\x1a$.cocoonbox.agent.v1.TransferProgress(\x010\x01\x12\\\n" +
 	"\fRestorePaths\x12\".cocoonbox.agent.v1.RestoreRequest\x1a$.cocoonbox.agent.v1.TransferProgress(\x010\x01BBZ@github.com/loomhand/cocoonbox/api/gen/cocoonbox/agent/v1;agentv1b\x06proto3"
 
@@ -796,7 +951,7 @@ func file_cocoonbox_agent_v1_state_proto_rawDescGZIP() []byte {
 }
 
 var file_cocoonbox_agent_v1_state_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_cocoonbox_agent_v1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_cocoonbox_agent_v1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_cocoonbox_agent_v1_state_proto_goTypes = []any{
 	(Consistency)(0),         // 0: cocoonbox.agent.v1.Consistency
 	(*StateKey)(nil),         // 1: cocoonbox.agent.v1.StateKey
@@ -805,10 +960,12 @@ var file_cocoonbox_agent_v1_state_proto_goTypes = []any{
 	(*PlanResponse)(nil),     // 4: cocoonbox.agent.v1.PlanResponse
 	(*PresignedPut)(nil),     // 5: cocoonbox.agent.v1.PresignedPut
 	(*UploadRequest)(nil),    // 6: cocoonbox.agent.v1.UploadRequest
-	(*PresignedGet)(nil),     // 7: cocoonbox.agent.v1.PresignedGet
-	(*RestoreRequest)(nil),   // 8: cocoonbox.agent.v1.RestoreRequest
-	(*RestoreScope)(nil),     // 9: cocoonbox.agent.v1.RestoreScope
-	(*TransferProgress)(nil), // 10: cocoonbox.agent.v1.TransferProgress
+	(*SaveRequest)(nil),      // 7: cocoonbox.agent.v1.SaveRequest
+	(*SaveResponse)(nil),     // 8: cocoonbox.agent.v1.SaveResponse
+	(*PresignedGet)(nil),     // 9: cocoonbox.agent.v1.PresignedGet
+	(*RestoreRequest)(nil),   // 10: cocoonbox.agent.v1.RestoreRequest
+	(*RestoreScope)(nil),     // 11: cocoonbox.agent.v1.RestoreScope
+	(*TransferProgress)(nil), // 12: cocoonbox.agent.v1.TransferProgress
 }
 var file_cocoonbox_agent_v1_state_proto_depIdxs = []int32{
 	1,  // 0: cocoonbox.agent.v1.PlanRequest.key:type_name -> cocoonbox.agent.v1.StateKey
@@ -817,25 +974,33 @@ var file_cocoonbox_agent_v1_state_proto_depIdxs = []int32{
 	1,  // 3: cocoonbox.agent.v1.UploadRequest.key:type_name -> cocoonbox.agent.v1.StateKey
 	5,  // 4: cocoonbox.agent.v1.UploadRequest.puts:type_name -> cocoonbox.agent.v1.PresignedPut
 	5,  // 5: cocoonbox.agent.v1.UploadRequest.manifest:type_name -> cocoonbox.agent.v1.PresignedPut
-	1,  // 6: cocoonbox.agent.v1.RestoreRequest.key:type_name -> cocoonbox.agent.v1.StateKey
-	7,  // 7: cocoonbox.agent.v1.RestoreRequest.manifest:type_name -> cocoonbox.agent.v1.PresignedGet
-	7,  // 8: cocoonbox.agent.v1.RestoreRequest.gets:type_name -> cocoonbox.agent.v1.PresignedGet
-	9,  // 9: cocoonbox.agent.v1.RestoreRequest.scope:type_name -> cocoonbox.agent.v1.RestoreScope
-	2,  // 10: cocoonbox.agent.v1.State.Plan:input_type -> cocoonbox.agent.v1.PlanRequest
-	2,  // 11: cocoonbox.agent.v1.State.PlanPages:input_type -> cocoonbox.agent.v1.PlanRequest
-	6,  // 12: cocoonbox.agent.v1.State.Upload:input_type -> cocoonbox.agent.v1.UploadRequest
-	8,  // 13: cocoonbox.agent.v1.State.Restore:input_type -> cocoonbox.agent.v1.RestoreRequest
-	8,  // 14: cocoonbox.agent.v1.State.RestorePaths:input_type -> cocoonbox.agent.v1.RestoreRequest
-	4,  // 15: cocoonbox.agent.v1.State.Plan:output_type -> cocoonbox.agent.v1.PlanResponse
-	4,  // 16: cocoonbox.agent.v1.State.PlanPages:output_type -> cocoonbox.agent.v1.PlanResponse
-	10, // 17: cocoonbox.agent.v1.State.Upload:output_type -> cocoonbox.agent.v1.TransferProgress
-	10, // 18: cocoonbox.agent.v1.State.Restore:output_type -> cocoonbox.agent.v1.TransferProgress
-	10, // 19: cocoonbox.agent.v1.State.RestorePaths:output_type -> cocoonbox.agent.v1.TransferProgress
-	15, // [15:20] is the sub-list for method output_type
-	10, // [10:15] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	2,  // 6: cocoonbox.agent.v1.SaveRequest.plan:type_name -> cocoonbox.agent.v1.PlanRequest
+	5,  // 7: cocoonbox.agent.v1.SaveRequest.puts:type_name -> cocoonbox.agent.v1.PresignedPut
+	5,  // 8: cocoonbox.agent.v1.SaveRequest.manifest:type_name -> cocoonbox.agent.v1.PresignedPut
+	3,  // 9: cocoonbox.agent.v1.SaveResponse.offers:type_name -> cocoonbox.agent.v1.ChunkRef
+	4,  // 10: cocoonbox.agent.v1.SaveResponse.plan:type_name -> cocoonbox.agent.v1.PlanResponse
+	12, // 11: cocoonbox.agent.v1.SaveResponse.progress:type_name -> cocoonbox.agent.v1.TransferProgress
+	1,  // 12: cocoonbox.agent.v1.RestoreRequest.key:type_name -> cocoonbox.agent.v1.StateKey
+	9,  // 13: cocoonbox.agent.v1.RestoreRequest.manifest:type_name -> cocoonbox.agent.v1.PresignedGet
+	9,  // 14: cocoonbox.agent.v1.RestoreRequest.gets:type_name -> cocoonbox.agent.v1.PresignedGet
+	11, // 15: cocoonbox.agent.v1.RestoreRequest.scope:type_name -> cocoonbox.agent.v1.RestoreScope
+	2,  // 16: cocoonbox.agent.v1.State.Plan:input_type -> cocoonbox.agent.v1.PlanRequest
+	2,  // 17: cocoonbox.agent.v1.State.PlanPages:input_type -> cocoonbox.agent.v1.PlanRequest
+	6,  // 18: cocoonbox.agent.v1.State.Upload:input_type -> cocoonbox.agent.v1.UploadRequest
+	7,  // 19: cocoonbox.agent.v1.State.Save:input_type -> cocoonbox.agent.v1.SaveRequest
+	10, // 20: cocoonbox.agent.v1.State.Restore:input_type -> cocoonbox.agent.v1.RestoreRequest
+	10, // 21: cocoonbox.agent.v1.State.RestorePaths:input_type -> cocoonbox.agent.v1.RestoreRequest
+	4,  // 22: cocoonbox.agent.v1.State.Plan:output_type -> cocoonbox.agent.v1.PlanResponse
+	4,  // 23: cocoonbox.agent.v1.State.PlanPages:output_type -> cocoonbox.agent.v1.PlanResponse
+	12, // 24: cocoonbox.agent.v1.State.Upload:output_type -> cocoonbox.agent.v1.TransferProgress
+	8,  // 25: cocoonbox.agent.v1.State.Save:output_type -> cocoonbox.agent.v1.SaveResponse
+	12, // 26: cocoonbox.agent.v1.State.Restore:output_type -> cocoonbox.agent.v1.TransferProgress
+	12, // 27: cocoonbox.agent.v1.State.RestorePaths:output_type -> cocoonbox.agent.v1.TransferProgress
+	22, // [22:28] is the sub-list for method output_type
+	16, // [16:22] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_cocoonbox_agent_v1_state_proto_init() }
@@ -850,7 +1015,7 @@ func file_cocoonbox_agent_v1_state_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cocoonbox_agent_v1_state_proto_rawDesc), len(file_cocoonbox_agent_v1_state_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   10,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::toolhost::state::Entry;
 
-/// Manifest format version.
-pub const VERSION: u32 = 1;
+/// Manifest format version; 2 added packed files.
+pub const VERSION: u32 = 2;
 
 /// One snapshot; ownership is not stored because every file belongs to `user`.
 #[derive(Debug, Deserialize, Serialize)]
@@ -30,6 +30,26 @@ pub struct FileRecord {
     pub entry: Entry,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chunks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed: Option<Packed>,
+}
+
+impl FileRecord {
+    /// Ids that change exactly when the file's bytes do.
+    pub fn content(&self) -> &[String] {
+        match &self.packed {
+            Some(p) => std::slice::from_ref(&p.id),
+            None => &self.chunks,
+        }
+    }
+}
+
+/// A packed file's bytes within the chunk it shares with the rest of its pack, and their id.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Packed {
+    pub offset: u64,
+    pub len: u64,
+    pub id: String,
 }
 
 /// A byte stream stored as chunks.
@@ -69,7 +89,7 @@ mod tests {
                 .unwrap(),
         );
         let m: Manifest = serde_json::from_slice(&plain).unwrap();
-        assert_eq!(m.version, VERSION);
+        assert_eq!(m.version, 1);
         assert_eq!(m.files[2].chunks, [chunk]);
         assert_eq!(serde_json::to_vec(&m).unwrap(), plain);
     }

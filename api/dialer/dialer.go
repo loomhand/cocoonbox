@@ -16,6 +16,9 @@ import (
 	"github.com/loomhand/cocoonbox/api/machines"
 )
 
+// ErrNoSave reports an agent that predates State.Save.
+var ErrNoSave = errors.New("the agent has no State.Save")
+
 // ProgressFunc receives each progress message of a transfer.
 type ProgressFunc func(*agentv1.TransferProgress)
 
@@ -23,6 +26,9 @@ type RestoreRequests = iter.Seq2[*agentv1.RestoreRequest, error]
 
 // PlanPageFunc receives each message of a plan: the first carries the snapshot, every one a page of its chunks.
 type PlanPageFunc func(*agentv1.PlanResponse) error
+
+// SaveFunc answers a message of a save with the request to send back, or nil for none.
+type SaveFunc func(*agentv1.SaveResponse) (*agentv1.SaveRequest, error)
 
 type restoreCall func(agentv1.StateClient, context.Context, ...grpc.CallOption) (grpc.BidiStreamingClient[agentv1.RestoreRequest, agentv1.TransferProgress], error)
 
@@ -81,6 +87,35 @@ func (d *Dialer) Upload(ctx context.Context, box string, ep machines.Endpoint, r
 	return drain(stream, progress, req.GetManifest() != nil)
 }
 
+// Save calls State.Save on the agent at ep with first, and sends back what answer returns for each message; an error from answer ends the call with it.
+func (d *Dialer) Save(ctx context.Context, box string, ep machines.Endpoint, first *agentv1.SaveRequest, answer SaveFunc) error {
+	client, err := d.state(box, ep)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := client.Save(ctx)
+	if err != nil {
+		return err
+	}
+	// a failed Send leaves the reason to Recv
+	_ = stream.Send(first)
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			return saveEnded(err)
+		}
+		reply, err := answer(msg)
+		if err != nil {
+			return err
+		}
+		if reply != nil {
+			_ = stream.Send(reply)
+		}
+	}
+}
+
 // Restore sends reqs as the request stream of State.Restore and returns the final progress message; an error from reqs ends the call with it.
 func (d *Dialer) Restore(ctx context.Context, box string, ep machines.Endpoint, reqs RestoreRequests, progress ProgressFunc) (*agentv1.TransferProgress, error) {
 	return d.restore(ctx, box, ep, agentv1.StateClient.Restore, reqs, progress)
@@ -118,6 +153,17 @@ func (d *Dialer) state(box string, ep machines.Endpoint) (agentv1.StateClient, e
 		return nil, fmt.Errorf("dial agent %s: %w", ep.Key, err)
 	}
 	return agentv1.NewStateClient(conn), nil
+}
+
+// gRPC answers Unimplemented only for a method the server lacks, so it can only end the first Recv.
+func saveEnded(err error) error {
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil
+	case status.Code(err) == codes.Unimplemented:
+		return ErrNoSave
+	}
+	return err
 }
 
 // send writes reqs to stream and half-closes it; a failed Send leaves the reason to Recv.
