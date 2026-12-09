@@ -32,9 +32,14 @@ use crate::sys;
 
 const READ_CHUNK: usize = 64 << 10;
 const HANGUP_POLL: Duration = Duration::from_millis(200);
+const HANGUP_GRACE: Duration = Duration::from_secs(2);
 const DEFAULT_TERM: &str = "xterm-256color";
 #[cfg(unix)]
 const TERMINFO_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(unix)]
+const HANGUP: i32 = libc::SIGHUP;
+#[cfg(windows)]
+const HANGUP: i32 = 1;
 
 /// The agent's read end of an exec connection.
 #[cfg(unix)]
@@ -85,7 +90,7 @@ struct Started {
     tty: Option<Terminal>,
 }
 
-/// Runs `args.command` in a login bash in `cwd` until it exits; the agent hanging up first kills its process tree.
+/// Runs `args.command` in a login bash in `cwd` until it exits; the agent hanging up first hangs up its process tree.
 pub async fn run(cwd: &Path, home: &Path, args: &Value, rd: AgentRead, mut wr: AgentWrite) {
     let tty = &args["tty"];
     let (term, notice) = if tty.is_null() {
@@ -122,9 +127,11 @@ pub async fn run(cwd: &Path, home: &Path, args: &Value, rd: AgentRead, mut wr: A
     }
     #[cfg(windows)]
     let console = tty.clone();
+    let (mut exit, mut reaped) = (exit, false);
     let output = async {
         let exited = async {
-            let code = exit.await.map_err(|e| format!("wait for bash: {e}"));
+            let code = (&mut exit).await.map_err(|e| format!("wait for bash: {e}"));
+            reaped = true;
             // a pseudo console holds its output open until it is closed
             #[cfg(windows)]
             if let Some(console) = console {
@@ -135,14 +142,16 @@ pub async fn run(cwd: &Path, home: &Path, args: &Value, rd: AgentRead, mut wr: A
         let ((), code) = tokio::try_join!(drain(stdout, stderr, &mut wr), exited)?;
         rpc::write_tagged(&mut wr, rpc::EXIT, &code.to_be_bytes()).await
     };
-    tokio::select! {
-        () = feed(rd, stdin, tty.as_ref(), &tree) => {
-            let _ = tree.kill();
+    let hung_up = tokio::select! {
+        () = feed(rd, stdin, tty.as_ref(), &tree) => true,
+        r = output => r.inspect_err(|e| eprintln!("toolhost: exec: {e}")).is_err(),
+    };
+    if hung_up {
+        let _ = tree.signal(HANGUP);
+        if !reaped {
+            let _ = tokio::time::timeout(HANGUP_GRACE, exit).await;
         }
-        r = output => if let Err(e) = r {
-            eprintln!("toolhost: exec: {e}");
-            let _ = tree.kill();
-        },
+        let _ = tree.kill();
     }
     #[cfg(windows)]
     if let Some(console) = tty {
@@ -651,6 +660,34 @@ mod tests {
         assert!(
             !dir.path().join("late").exists(),
             "the background job outlived the hang-up"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hanging_up_on_an_interactive_shell_runs_its_exit_trap_and_ends_its_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = toolhost(dir.path()).await;
+        let mut conn = client.exec("bash -i", tty(24, 80)).await.unwrap();
+        rpc::write_tagged(
+            &mut conn,
+            rpc::STDIN,
+            b"trap 'touch trapped' EXIT; (sleep 2; touch late) & echo st''arted\n",
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(DEADLINE, until(&mut conn, "started"))
+            .await
+            .unwrap();
+        drop(conn);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(
+            dir.path().join("trapped").exists(),
+            "the exit trap did not run"
+        );
+        assert!(
+            !dir.path().join("late").exists(),
+            "the job outlived the hang-up"
         );
     }
 }
