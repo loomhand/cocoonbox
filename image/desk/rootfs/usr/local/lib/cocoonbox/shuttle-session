@@ -5,7 +5,12 @@ alias=/run/user/$(id -u)/ice-session
 pid=$(printf %s "$SESSION_MANAGER" | sed -n 's#.*unix/[^:]*:/tmp/.ICE-unix/\([0-9]*\).*#\1#p')
 [ -n "$pid" ]
 ln -sfn "/tmp/.ICE-unix/$pid" "$alias"
-iceauth list | awk -v p=":/tmp/.ICE-unix/$pid" '$3 ~ /^unix\// && substr($3, length($3) - length(p) + 1) == p' | sort -u -k1,1 |
+iceauth list | awk -v p=":/tmp/.ICE-unix/$pid" -v sm=",$SESSION_MANAGER," '
+	$3 ~ /^unix\// && substr($3, length($3) - length(p) + 1) == p {
+		r = index(sm, "," $3 ",") ? 0 : 1
+		if (!($1 in best) || r < rank[$1]) { best[$1] = $0; rank[$1] = r }
+	}
+	END { for (k in best) print best[k] }' |
 	while read -r proto _ _ name cookie; do
 		iceauth remove protoname="$proto" netid="unix/:$alias" 2>/dev/null || true
 		iceauth add "$proto" "" "unix/:$alias" "$name" "$cookie"
