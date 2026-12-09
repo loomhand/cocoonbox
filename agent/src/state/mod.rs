@@ -759,7 +759,12 @@ impl StateEngine {
             Dest::Packed(members) => {
                 let mut pack = Vec::new();
                 while let Some(d) = data.next().await {
-                    pack.extend_from_slice(&d?);
+                    let d = d?;
+                    if pack.is_empty() {
+                        pack = d;
+                    } else {
+                        pack.extend_from_slice(&d);
+                    }
                 }
                 return self.write_members(&pack, members, filled).await;
             }
@@ -1132,14 +1137,13 @@ impl StateEngine {
                 return Ok(vec![(entry, key, ctime_ns, step)]);
             }
         };
-        match reused(&files) {
-            Some(prev) => Ok(files
-                .into_iter()
-                .zip(prev)
-                .map(|(f, r)| (f.entry, f.key, f.ctime_ns, Step::Reuse(r)))
-                .collect()),
-            None => self.pack(chunker, files).await,
+        if !reused(&files) {
+            return self.pack(chunker, files).await;
         }
+        Ok(files
+            .into_iter()
+            .filter_map(|f| Some((f.entry, f.key, f.ctime_ns, Step::Reuse(f.prev?))))
+            .collect())
     }
 
     async fn pack(
@@ -2194,26 +2198,24 @@ fn cuts_after(key: &str, size: u64) -> bool {
     u64::from_le_bytes(head) % PACK_AVG < size + PACK_FILE_COST
 }
 
-/// The files' last records when every file is unchanged and together they are exactly one earlier pack.
-fn reused(files: &[Packable]) -> Option<Vec<Reuse>> {
+/// Whether every file is unchanged and together they are exactly one earlier pack.
+fn reused(files: &[Packable]) -> bool {
     let mut pack: Option<&(String, u64)> = None;
     let mut offset = 0;
     for f in files {
-        let r = f
-            .prev
-            .as_ref()
-            .filter(|r| r.matches(&f.entry, f.ctime_ns))?;
+        let Some(r) = f.prev.as_ref().filter(|r| r.matches(&f.entry, f.ctime_ns)) else {
+            return false;
+        };
         let (Some(packed), [chunk]) = (&r.packed, r.chunks.as_slice()) else {
-            return None;
+            return false;
         };
         if packed.offset != offset || pack.is_some_and(|p| p != chunk) {
-            return None;
+            return false;
         }
         pack = Some(chunk);
         offset += packed.len;
     }
-    pack.filter(|(_, size)| *size == offset)?;
-    files.iter().map(|f| f.prev.clone()).collect()
+    pack.is_some_and(|(_, size)| *size == offset)
 }
 
 /// Reads a small file whole; a file grown past the pack limit is left to the chunker.
