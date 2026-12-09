@@ -945,7 +945,6 @@ func addPlanPage(rec *snapshotRecord, page *agentv1.PlanResponse, consistency ag
 	return rec, nil
 }
 
-// batches splits missing into runs of at most pageSize chunks and maxBatchBytes; nothing missing gives one empty batch for the manifest.
 func newChunks(rec *snapshotRecord, stored map[string]bool) []chunk {
 	var missing []chunk
 	seen := map[string]bool{}
@@ -961,6 +960,7 @@ func newChunks(rec *snapshotRecord, stored map[string]bool) []chunk {
 	return missing
 }
 
+// batches splits missing into runs of at most pageSize chunks and maxBatchBytes; nothing missing gives one empty batch for the manifest.
 func batches(missing []chunk) [][]chunk {
 	out := [][]chunk{nil}
 	size := uint64(0)
