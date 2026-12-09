@@ -547,7 +547,7 @@ struct StateLayerControls: View {
             Button("Upgrade") { model.upgrade() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Running programs restart. Your files, logins and agent history are kept.")
+            Text(model.wording.upgradeMessage)
         }
     }
 

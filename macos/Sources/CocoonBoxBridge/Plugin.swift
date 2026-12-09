@@ -73,7 +73,7 @@ public enum Plugin {
     - Use `shell`, `read_file`, `write_file`, `edit_file` and `list_dir` for files and commands on the box, the `browser_*` tools for its browser where the box has them, and `computer_state`, `computer_act` and `screenshot` for its screen. On an Android box, `shell` runs on the Ubuntu host with `adb` connected to the phone.
     - After a GUI action, take a `screenshot` to confirm it worked.
     - Call `box_save` before the user leaves for a long time. On a desktop box it closes the browser during the save.
-    - `box_upgrade` restarts running programs and keeps files, logins and agent history; ask the user first, then call it with `confirm: true`.
+    - `box_upgrade` restarts running programs and keeps the files under /home/user and /workspace, logins and agent history, not other installed software (a desktop box reinstalls its apt packages from Ubuntu); ask the user first, then call it with `confirm: true`.
     - Call `box_hibernate` when the user is done.
     - If `box_hibernate` or `box_ensure` times out, the operation continues on the box; call `box_status` and wait until the state settles.
 

@@ -279,7 +279,7 @@ func lifecycle(_ command: String) async {
             guard !box.latestImage.isEmpty, box.latestImage != box.image else { return print("already on the latest image (\(box.image))") }
             guard flags.contains("--yes") else {
                 let busy = await working(connection, box).map { " \($0); the upgrade restarts it from its last hand-over." } ?? ""
-                fail("upgrading to \(box.latestImage) restarts running programs; files, logins and agent history are kept.\(busy) Run again with --yes.")
+                fail("upgrading to \(box.latestImage) restarts running programs; files under /home/user and /workspace, logins and agent history are kept, other installed software is not (a desktop box reinstalls its apt packages from Ubuntu).\(busy) Run again with --yes.")
             }
             let operation = try await connection.rebase(boxID: box.id, image: box.latestImage)
             await follow(connection, operation.id)

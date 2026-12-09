@@ -6,6 +6,7 @@ public struct BoxWording: Equatable, Sendable {
     public let symbol: String
     public let saveHelp: String
     public let saveMessage: String
+    public let upgradeMessage: String
     // browser is whether the box has a browser for password sign-in, and a desktop to offload a coding task into.
     public let browser: Bool
 
@@ -15,12 +16,14 @@ public struct BoxWording: Equatable, Sendable {
             symbol = "iphone"
             saveHelp = "Save the phone's apps and data now."
             saveMessage = "The phone's apps and data are saved to storage."
+            upgradeMessage = "Running programs restart. The phone's apps and data are kept; other software installed on the box is not."
             browser = false
         } else {
             noun = "desktop"
             symbol = "display"
             saveHelp = "Save files, logins and agent history now. The box's browser closes during the save."
             saveMessage = "Files, logins and agent history are saved to storage. The browser in your box closes during the save."
+            upgradeMessage = "Running programs restart. Your files in /home/user and /workspace, logins and agent history are kept, and apt packages from Ubuntu are reinstalled; other installed software is not."
             browser = true
         }
     }

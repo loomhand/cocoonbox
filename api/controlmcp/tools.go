@@ -27,7 +27,7 @@ const (
 	boxProperty       = `{"type":"string","description":"The box's name or id; without it, your first box."}`
 	usagePeriodSchema = `{"type":"object","properties":{"since_ms":{"type":"integer"},"requests":{"type":"integer"},"prompt_tokens":{"type":"integer"},"completion_tokens":{"type":"integer"},"total_tokens":{"type":"integer"},"cost_micros":{"type":"integer"},"models":{"type":"array","items":{"type":"object","properties":{"model":{"type":"string"},"requests":{"type":"integer"},"prompt_tokens":{"type":"integer"},"completion_tokens":{"type":"integer"},"total_tokens":{"type":"integer"},"cost_micros":{"type":"integer"}},"required":["model","requests","prompt_tokens","completion_tokens","total_tokens","cost_micros"]}}},"required":["since_ms","requests","prompt_tokens","completion_tokens","total_tokens","cost_micros","models"]}`
 
-	errUpgradeUnconfirmed toolError = "Upgrading restarts running programs; files, logins and agent history are kept. Call again with confirm: true."
+	errUpgradeUnconfirmed toolError = "Upgrading restarts running programs; the files of the default user, `user`, under /home/user and /workspace (caches and the trash aside), logins and agent history are kept, and a desktop box reinstalls its apt packages from Ubuntu; other software installed outside those folders is not kept. Call again with confirm: true."
 	errUpgradeCurrent     toolError = "Already on the latest image."
 	errAsleep             toolError = "The box is hibernated. Call box_ensure to wake it first."
 	errAbsent             toolError = "The box is absent. Call box_ensure to bring it up first."
@@ -89,7 +89,7 @@ var toolSpecs = []toolSpec{
 	{
 		Name:         "box_upgrade",
 		Title:        "Upgrade box",
-		Description:  "Move your box to the latest image of its kind. Running programs restart; files, logins and agent history are kept. Requires confirm: true.",
+		Description:  "Move your box to the latest image of its kind. Running programs restart; the files of the default user, `user`, under /home/user and /workspace (caches and the trash aside), logins and agent history are kept, and a desktop box reinstalls its apt packages from Ubuntu after it starts; other software installed outside those folders (other apt sources, .deb files, /opt, /usr/local) is not kept. Requires confirm: true.",
 		InputSchema:  jsontext.Value(`{"type":"object","properties":{"box":` + boxProperty + `,"confirm":{"type":"boolean"}},"required":["confirm"],"additionalProperties":false}`),
 		OutputSchema: jsontext.Value(`{"type":"object","properties":{"box_id":{"type":"string"},"state":{"type":"string"},"image":{"type":"string"},"operation_id":{"type":"string"}},"required":["box_id","state","image","operation_id"]}`),
 		Annotations:  jsontext.Value(`{"title":"Upgrade box","destructiveHint":true}`),
