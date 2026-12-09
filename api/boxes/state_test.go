@@ -1558,6 +1558,12 @@ func (s *fakeStore) Delete(_ context.Context, keys []string) error {
 		delete(s.objects, key)
 	}
 	s.deleted = append(s.deleted, keys...)
+	for _, key := range keys {
+		if s.failures[key] > 0 {
+			s.failures[key]--
+			return fmt.Errorf("delete %s: store unavailable", key)
+		}
+	}
 	return nil
 }
 

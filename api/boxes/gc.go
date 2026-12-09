@@ -341,15 +341,13 @@ func (l *stateLayer) sweep(ctx context.Context, user string, opts GCOptions, now
 	if err := l.retry(ctx, func() error { return l.writeVersion(ctx, p.index(), next, version) }); err != nil {
 		return err
 	}
-	if err := l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch); err != nil {
-		return err
-	}
-	return l.retry(ctx, func() error {
+	deleted := l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch)
+	return errors.Join(deleted, l.retry(ctx, func() error {
 		return l.updateJSON(ctx, p.index(), func(idx *chunkIndex, found bool) (bool, error) {
 			idx.Generation++
 			return found, nil
 		})
-	})
+	}))
 }
 
 // mark adds the chunks of p's snapshots ids to marked and records each id in seen.
