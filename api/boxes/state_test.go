@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -71,6 +72,61 @@ func TestSaveStateIsIncremental(t *testing.T) {
 	}
 	if head := string(env.store.objects[alice+"/boxes/"+aliceBox+"/head.json"]); !strings.Contains(head, `"latest":"`+snapshotID(2)+`"`) {
 		t.Errorf("head = %s", head)
+	}
+}
+
+func TestAStreamedSavePutsOnlyWhatTheIndexLacksWithoutPlanOrUpload(t *testing.T) {
+	env := newStateEnv(t)
+	env.agent.streams = true
+	env.agent.chunks = hexIDs("c1", "c2", "c3")
+	events := env.save(t)
+	if last := events[len(events)-1]; !strings.Contains(last.GetDetail(), "snapshot "+snapshotID(1)) {
+		t.Fatalf("last event = %v", last)
+	}
+	if plans, uploads := env.agent.plans(), env.agent.uploadCount(); plans != 0 || uploads != 0 {
+		t.Errorf("streamed save made %d plans and %d uploads, want none", plans, uploads)
+	}
+	if first := env.agent.lastSave(); !slices.Equal(first.put, hexIDs("c1", "c2", "c3")) || first.req.GetParent() != "" {
+		t.Errorf("first save = %+v", first)
+	}
+	p := statePath{user: alice, box: aliceBox}
+	if !env.store.has(p.manifest(snapshotID(1))) || !env.store.has(p.chunk(hexID("c3"))) {
+		t.Errorf("store after the first save = %v", slices.Sorted(maps.Keys(env.store.objects)))
+	}
+
+	env.agent.chunks = hexIDs("c1", "c2", "c4", "c4")
+	env.save(t)
+	second := env.agent.lastSave()
+	if second.req.GetParent() != snapshotID(1) || !slices.Equal(second.offered, hexIDs("c4")) || !slices.Equal(second.put, hexIDs("c4")) {
+		t.Errorf("second save = %+v, want c4 offered and put on parent %s", second, snapshotID(1))
+	}
+	if rec := string(env.store.objects[p.record(snapshotID(2))]); !strings.Contains(rec, `"new_chunks":1,`) {
+		t.Errorf("second record = %s", rec)
+	}
+}
+
+func TestAStreamedSaveAnswersHeldForWhatTheIndexHasAndReplansOnAKnownChunkTheStoreLacks(t *testing.T) {
+	env := newStateEnv(t)
+	env.agent.streams = true
+	env.agent.chunks = hexIDs("c1", "c2")
+	env.save(t)
+
+	env.agent.known = map[string]knownChunks{}
+	env.agent.chunks = hexIDs("c1", "c2", "c3")
+	env.save(t)
+	if held := env.agent.lastSave(); !slices.Equal(held.offered, hexIDs("c1", "c2", "c3")) || !slices.Equal(held.put, hexIDs("c3")) {
+		t.Errorf("save of an agent that knows nothing = %+v, want c3 alone put", held)
+	}
+
+	for k, v := range env.agent.known {
+		v.chunks = append(v.chunks, hexID("c5"))
+		env.agent.known[k] = v
+	}
+	env.agent.chunks = hexIDs("c1", "c5")
+	env.save(t)
+	replanned := env.agent.lastSave()
+	if replanned.req.GetParent() != "" || !slices.Equal(replanned.put, hexIDs("c5")) {
+		t.Errorf("save over a known chunk the store lacks = %+v, want a save without a parent that puts c5", replanned)
 	}
 }
 
@@ -1654,6 +1710,13 @@ type pinnedPlan struct {
 	manifest []byte
 }
 
+// saveCall records one Save: its plan request, the chunks it offered and the ones it was told to put.
+type saveCall struct {
+	req     *agentv1.PlanRequest
+	offered []string
+	put     []string
+}
+
 // fakeAgent plans snapshots over chunks (or byBox[ep.Key]) and moves objects in the fake store as presigned URLs name them.
 type fakeAgent struct {
 	store       *fakeStore
@@ -1666,10 +1729,13 @@ type fakeAgent struct {
 	restoreErr  error
 	restoreGate chan struct{}
 	onUpload    func(ep machines.Endpoint)
+	// streams makes Save run; without it Save reports an agent that predates it.
+	streams bool
 
 	mu           sync.Mutex
 	planReqs     []*agentv1.PlanRequest
 	uploads      []*agentv1.UploadRequest
+	saves        []saveCall
 	restores     []restoreCall
 	pathRestores []restoreCall
 	snapshots    int
@@ -1689,49 +1755,66 @@ func (a *fakeAgent) Plan(ctx context.Context, _ string, ep machines.Endpoint, re
 	defer a.mu.Unlock()
 	a.planCred = outgoingCredential(ctx)
 	a.planReqs = append(a.planReqs, req)
-	a.snapshots++
-	resp := &agentv1.PlanResponse{SnapshotId: cmp.Or(a.snapshotID, snapshotID(a.snapshots)), Files: 7, LogicalBytes: 3 << 20, TakenAtMs: time.Now().UnixMilli(), ChangedFiles: a.changed}
-	chunks := a.chunks
-	if own, ok := a.byBox[ep.Key]; ok {
-		chunks = own
-	}
-	known := a.known[ep.Key]
-	plan := pinnedPlan{keyID: req.GetKey().GetKeyId(), chunks: chunks, spooled: map[string]bool{}}
-	if a.files != nil {
-		resp.SnapshotId, plan.manifest = sealManifest(req.GetKey().GetKey(), a.files)
-		chunks = nil
-		seen := map[string]bool{}
-		for _, f := range a.files {
-			for _, id := range f.Chunks {
-				if !seen[id] {
-					seen[id] = true
-					chunks = append(chunks, id)
-				}
-			}
-		}
-		plan.chunks = chunks
-	}
-	for _, id := range chunks {
-		resp.Chunks = append(resp.Chunks, &agentv1.ChunkRef{Id: id, Size: a.chunkSize()})
-		if req.GetParent() == "" || known.keyID != plan.keyID || !slices.Contains(known.chunks, id) {
-			plan.spooled[id] = true
-		}
-	}
-	a.pinned[ep.Key] = plan
-	pages := slices.Collect(slices.Chunk(resp.Chunks, 2))
-	resp.Chunks = nil
-	if len(pages) > 0 {
-		resp.Chunks, pages = pages[0], pages[1:]
-	}
-	if err := page(resp); err != nil {
-		return err
-	}
-	for _, chunks := range pages {
-		if err := page(&agentv1.PlanResponse{Chunks: chunks}); err != nil {
+	for _, p := range a.plan(ep, req) {
+		if err := page(p); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (a *fakeAgent) Save(ctx context.Context, _ string, ep machines.Endpoint, first *agentv1.SaveRequest, answer dialer.SaveFunc) error {
+	if !a.streams {
+		return dialer.ErrNoSave
+	}
+	a.mu.Lock()
+	a.planCred = outgoingCredential(ctx)
+	pages := a.plan(ep, first.GetPlan())
+	plan := a.pinned[ep.Key]
+	a.mu.Unlock()
+	call := saveCall{req: first.GetPlan()}
+	var done uint32
+	for _, id := range plan.chunks {
+		if !plan.spooled[id] || slices.Contains(call.offered, id) {
+			continue
+		}
+		call.offered = append(call.offered, id)
+		reply, err := answer(&agentv1.SaveResponse{Offers: []*agentv1.ChunkRef{{Id: id, Size: a.chunkSize()}}})
+		if err != nil {
+			return err
+		}
+		for _, put := range reply.GetPuts() {
+			if err := a.store.Put(ctx, strings.TrimPrefix(put.GetUrl(), "fake://put/"), []byte(put.GetChunkId())); err != nil {
+				return err
+			}
+			call.put = append(call.put, put.GetChunkId())
+			done++
+			if _, err := answer(&agentv1.SaveResponse{Progress: &agentv1.TransferProgress{DoneChunks: done}}); err != nil {
+				return err
+			}
+		}
+	}
+	var manifest *agentv1.PresignedPut
+	for i, page := range pages {
+		reply, err := answer(&agentv1.SaveResponse{Plan: page, Planned: i == len(pages)-1})
+		if err != nil {
+			return err
+		}
+		manifest = cmp.Or(reply.GetManifest(), manifest)
+	}
+	body := plan.manifest
+	if body == nil {
+		body = []byte(manifest.GetChunkId())
+	}
+	if err := a.store.Put(ctx, strings.TrimPrefix(manifest.GetUrl(), "fake://put/"), body); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.saves = append(a.saves, call)
+	a.known[ep.Key] = knownChunks{keyID: plan.keyID, chunks: plan.chunks}
+	a.mu.Unlock()
+	_, err := answer(&agentv1.SaveResponse{Progress: &agentv1.TransferProgress{DoneChunks: done, Finished: true, ManifestId: pages[0].GetSnapshotId()}})
+	return err
 }
 
 func (a *fakeAgent) Upload(ctx context.Context, _ string, ep machines.Endpoint, req *agentv1.UploadRequest, progress dialer.ProgressFunc) (*agentv1.TransferProgress, error) {
@@ -1784,6 +1867,49 @@ func (a *fakeAgent) Restore(ctx context.Context, _ string, ep machines.Endpoint,
 
 func (a *fakeAgent) RestorePaths(ctx context.Context, _ string, ep machines.Endpoint, reqs dialer.RestoreRequests, progress dialer.ProgressFunc) (*agentv1.TransferProgress, error) {
 	return a.serveRestore(ctx, ep, reqs, progress, &a.pathRestores)
+}
+
+// plan pins a snapshot of the box at ep and returns its pages; the caller holds a.mu.
+func (a *fakeAgent) plan(ep machines.Endpoint, req *agentv1.PlanRequest) []*agentv1.PlanResponse {
+	a.snapshots++
+	resp := &agentv1.PlanResponse{SnapshotId: cmp.Or(a.snapshotID, snapshotID(a.snapshots)), Files: 7, LogicalBytes: 3 << 20, TakenAtMs: time.Now().UnixMilli(), ChangedFiles: a.changed}
+	chunks := a.chunks
+	if own, ok := a.byBox[ep.Key]; ok {
+		chunks = own
+	}
+	known := a.known[ep.Key]
+	plan := pinnedPlan{keyID: req.GetKey().GetKeyId(), chunks: chunks, spooled: map[string]bool{}}
+	if a.files != nil {
+		resp.SnapshotId, plan.manifest = sealManifest(req.GetKey().GetKey(), a.files)
+		chunks = nil
+		seen := map[string]bool{}
+		for _, f := range a.files {
+			for _, id := range f.Chunks {
+				if !seen[id] {
+					seen[id] = true
+					chunks = append(chunks, id)
+				}
+			}
+		}
+		plan.chunks = chunks
+	}
+	for _, id := range chunks {
+		resp.Chunks = append(resp.Chunks, &agentv1.ChunkRef{Id: id, Size: a.chunkSize()})
+		if req.GetParent() == "" || known.keyID != plan.keyID || !slices.Contains(known.chunks, id) {
+			plan.spooled[id] = true
+		}
+	}
+	a.pinned[ep.Key] = plan
+	pages := slices.Collect(slices.Chunk(resp.Chunks, 2))
+	resp.Chunks = nil
+	if len(pages) > 0 {
+		resp.Chunks, pages = pages[0], pages[1:]
+	}
+	out := []*agentv1.PlanResponse{resp}
+	for _, chunks := range pages {
+		out = append(out, &agentv1.PlanResponse{Chunks: chunks})
+	}
+	return out
 }
 
 func (a *fakeAgent) serveRestore(ctx context.Context, ep machines.Endpoint, reqs dialer.RestoreRequests, progress dialer.ProgressFunc, calls *[]restoreCall) (*agentv1.TransferProgress, error) {
@@ -1864,6 +1990,12 @@ func (a *fakeAgent) allUploads() []*agentv1.UploadRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.uploads)
+}
+
+func (a *fakeAgent) lastSave() saveCall {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.saves[len(a.saves)-1]
 }
 
 func (a *fakeAgent) uploadCount() int {

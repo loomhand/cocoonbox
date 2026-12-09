@@ -6,6 +6,7 @@ pub mod manifest;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -15,7 +16,10 @@ use futures_util::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, OnceCell, OwnedRwLockWriteGuard, RwLock, Semaphore, mpsc};
+use tokio::sync::{
+    Mutex, OnceCell, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, Semaphore,
+    TryAcquireError, mpsc,
+};
 
 use crate::store::Store;
 use crate::toolhost::rpc::{self, Call, FileReader, FileWriter};
@@ -26,6 +30,10 @@ use manifest::{Blob, FileRecord, Manifest, Packed};
 use sha2::{Digest, Sha256};
 
 pub const TRANSFERS: usize = 32;
+pub const PLAN_PAGE: usize = 2048;
+const SPILL_DIR: &str = "spill";
+// a spill leaves the larger of this and a twentieth of the disk free for the box's own writes, past agent.db's copy
+const SPILL_RESERVE: u64 = 1 << 30;
 
 const CHUNK_MIN: u32 = 256 << 10;
 const CHUNK_AVG: u32 = 1 << 20;
@@ -249,6 +257,155 @@ impl StateEngine {
         Ok(())
     }
 
+    pub async fn save<S>(
+        &self,
+        mut reqs: S,
+        out: mpsc::Sender<pb::SaveResponse>,
+    ) -> Result<(), StateError>
+    where
+        S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
+    {
+        let mut pinned = self.pinned.lock().await;
+        let req = first_plan(&mut reqs).await?;
+        let (keys, key_id) = keys_of(&req)?;
+        unpin(&mut pinned).await;
+        // the agent.db copy goes here
+        tokio::fs::create_dir_all(&self.work)
+            .await
+            .map_err(|e| format!("create {}: {e}", self.work.display()))?;
+        let db = self.store.size().await?;
+        let offers = Offers::new(out.clone(), self.work.join(SPILL_DIR), db);
+        let saved = self
+            .save_offering(&req, &keys, key_id, &offers, reqs, &out)
+            .await;
+        let _ = tokio::fs::remove_dir_all(&offers.spill).await;
+        saved
+    }
+
+    async fn save_offering<S>(
+        &self,
+        req: &pb::PlanRequest,
+        keys: &Arc<Keys>,
+        key_id: &str,
+        offers: &Offers,
+        mut reqs: S,
+        out: &mpsc::Sender<pb::SaveResponse>,
+    ) -> Result<(), StateError>
+    where
+        S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
+    {
+        let quiesced = is_quiesced(req);
+        let answer = self.answer(keys, offers, &mut reqs, out);
+        tokio::pin!(answer);
+        let cutting = async {
+            let cut = self.cut(keys, key_id, &req.parent, quiesced, ChunkOut::Offer(offers));
+            tokio::pin!(cut);
+            tokio::select! {
+                cut = &mut cut => cut,
+                ended = &mut answer => {
+                    // dropped, the cut would leave the agent.db copy its blocking backup still writes
+                    offers.close();
+                    let _ = cut.await;
+                    Err(ended_early(ended))
+                }
+            }
+        };
+        let cut = self.while_quiesced(quiesced, cutting).await?;
+        tokio::select! {
+            drained = offers.drain() => drained?,
+            ended = &mut answer => return Err(ended_early(ended)),
+        }
+        let snapshot_id = cut.response.snapshot_id.clone();
+        send_plan(out, cut.response).await?;
+        let (manifest, mut progress) = answer.await?;
+        self.put_body(&manifest, Bytes::from(cut.manifest)).await?;
+        self.save_known(&cut.known).await?;
+        progress.finished = true;
+        progress.manifest_id = snapshot_id;
+        let _ = out
+            .send(pb::SaveResponse {
+                progress: Some(progress),
+                ..Default::default()
+            })
+            .await;
+        Ok(())
+    }
+
+    /// Puts the offered chunks as the api answers them, until the manifest put comes after every offer is answered.
+    async fn answer<S>(
+        &self,
+        keys: &Arc<Keys>,
+        offers: &Offers,
+        reqs: &mut S,
+        out: &mpsc::Sender<pb::SaveResponse>,
+    ) -> Result<(pb::PresignedPut, pb::TransferProgress), String>
+    where
+        S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
+    {
+        let mut puts = FuturesUnordered::new();
+        let mut progress = pb::TransferProgress::default();
+        let report = |progress: &mut pb::TransferProgress, bytes: u64| {
+            progress.done_bytes += bytes;
+            progress.done_chunks += 1;
+            out.send(pb::SaveResponse {
+                progress: Some(progress.clone()),
+                ..Default::default()
+            })
+        };
+        loop {
+            let req = tokio::select! {
+                Some(done) = puts.next() => {
+                    let _ = report(&mut progress, done?).await;
+                    continue;
+                }
+                req = reqs.next() => req.ok_or_else(|| "the save stream ended before the manifest".to_owned())??,
+            };
+            for id in &req.held {
+                offers.take(id)?.discard().await;
+            }
+            for put in req.puts {
+                let offered = offers.take(&put.chunk_id)?;
+                progress.total_bytes += offered.size();
+                progress.total_chunks += 1;
+                puts.push(self.put_offered(Arc::clone(keys), put, offered));
+            }
+            let Some(manifest) = req.manifest else {
+                continue;
+            };
+            while let Some(done) = puts.next().await {
+                let _ = report(&mut progress, done?).await;
+            }
+            if offers.unanswered() > 0 {
+                return Err(format!(
+                    "the manifest came with {} offered chunks unanswered",
+                    offers.unanswered()
+                ));
+            }
+            return Ok((manifest, progress));
+        }
+    }
+
+    async fn put_offered(
+        &self,
+        keys: Arc<Keys>,
+        put: pb::PresignedPut,
+        offered: Offered,
+    ) -> Result<u64, String> {
+        match offered {
+            Offered::InMemory(chunk, _slot) => {
+                let size = chunk.len() as u64;
+                let sealed = seal_off_thread(keys, put.chunk_id.clone(), chunk).await?;
+                self.put_body(&put, Bytes::from(sealed)).await?;
+                Ok(size)
+            }
+            Offered::Spilled { path, size, .. } => {
+                self.put(put, path.clone()).await?;
+                let _ = tokio::fs::remove_file(&path).await;
+                Ok(size)
+            }
+        }
+    }
+
     /// Replaces the user state with the manifest's; chunk URLs arrive in pages and are fetched as they come, and the loop's writers pause for the swap.
     pub async fn restore<S>(
         &self,
@@ -320,30 +477,36 @@ impl StateEngine {
 
     async fn plan_inner(&self, req: pb::PlanRequest) -> Result<pb::PlanResponse, StateError> {
         let mut pinned = self.pinned.lock().await;
-        let key = req
-            .key
-            .ok_or_else(|| StateError::Invalid("missing key".to_owned()))?;
-        let keys = Arc::new(Keys::derive(&key.key).map_err(StateError::Invalid)?);
-        if let Some(old) = pinned.take() {
-            let _ = tokio::fs::remove_dir_all(&old.spool).await;
-        }
-        let quiesced = req.consistency == i32::from(pb::Consistency::Quiesced);
+        let (keys, key_id) = keys_of(&req)?;
+        unpin(&mut pinned).await;
+        let quiesced = is_quiesced(&req);
+        let (snapshot, response) = self
+            .while_quiesced(
+                quiesced,
+                self.snapshot(&keys, key_id, &req.parent, quiesced),
+            )
+            .await?;
+        *pinned = Some(snapshot);
+        Ok(response)
+    }
+
+    async fn while_quiesced<T>(
+        &self,
+        quiesced: bool,
+        work: impl Future<Output = Result<T, StateError>>,
+    ) -> Result<T, StateError> {
         let quiet = if quiesced {
             Some(self.quiesce().await?)
         } else {
             None
         };
-        let result = self
-            .snapshot(&keys, &key.key_id, &req.parent, quiesced)
-            .await;
+        let result = work.await;
         if let Some(resume) = quiet.and_then(|q| self.resume(q, false)) {
             resume
                 .await
                 .map_err(|e| StateError::Failed(format!("resume task: {e}")))?;
         }
-        let (snapshot, response) = result?;
-        *pinned = Some(snapshot);
-        Ok(response)
+        result
     }
 
     /// Reads the first message of a restore stream and opens the manifest it names.
@@ -736,23 +899,35 @@ impl StateEngine {
         tokio::fs::create_dir_all(&spool)
             .await
             .map_err(|e| format!("create {}: {e}", spool.display()))?;
-        let result = self
-            .spool_snapshot(keys, key_id, parent, quiesced, spool.clone())
-            .await;
+        let result = async {
+            let cut = self
+                .cut(keys, key_id, parent, quiesced, ChunkOut::Spool(&spool))
+                .await?;
+            tokio::fs::write(spool.join(MANIFEST_FILE), &cut.manifest)
+                .await
+                .map_err(|e| format!("write manifest: {e}"))?;
+            let pinned = Pinned {
+                snapshot_id: cut.response.snapshot_id.clone(),
+                spool: spool.clone(),
+                known: cut.known,
+            };
+            Ok((pinned, cut.response))
+        }
+        .await;
         if result.is_err() {
             let _ = tokio::fs::remove_dir_all(&spool).await;
         }
         result
     }
 
-    async fn spool_snapshot(
+    async fn cut(
         &self,
         keys: &Arc<Keys>,
         key_id: &str,
         parent: &str,
         quiesced: bool,
-        spool: PathBuf,
-    ) -> Result<(Pinned, pb::PlanResponse), StateError> {
+        out: ChunkOut<'_>,
+    ) -> Result<Cut, StateError> {
         let mut last = if parent.is_empty() {
             Known::default()
         } else {
@@ -760,7 +935,7 @@ impl StateEngine {
         };
         let chunker = Chunker {
             keys: Arc::clone(keys),
-            spool: &spool,
+            out,
             known: &last.chunks,
             sizes: std::sync::Mutex::new(HashMap::new()),
         };
@@ -872,6 +1047,7 @@ impl StateEngine {
             .work
             .join(format!("agent-db-{}.db", uuid::Uuid::new_v4().simple()));
         self.store.backup_to(db_copy.clone()).await?;
+        chunker.out.db_copied();
         let db = chunker.local(&db_copy).await;
         let _ = tokio::fs::remove_file(&db_copy).await;
         let (db_size, db_chunks) = db?;
@@ -892,9 +1068,6 @@ impl StateEngine {
         let plain = encode_manifest(&manifest)?;
         let snapshot_id = keys.id(&plain)?;
         let sealed = keys.seal(&snapshot_id, &plain)?;
-        tokio::fs::write(spool.join(MANIFEST_FILE), sealed)
-            .await
-            .map_err(|e| format!("write manifest: {e}"))?;
         let ids = referenced(&manifest);
         let sizes = chunker.sized(&ids);
         let chunks = sizes
@@ -913,16 +1086,15 @@ impl StateEngine {
             taken_at_ms,
             changed_files: baseline.then_some(changed as u64),
         };
-        let pinned = Pinned {
-            snapshot_id,
-            spool,
+        Ok(Cut {
+            response,
+            manifest: sealed,
             known: Known {
                 key_id: key_id.to_owned(),
                 chunks: ids.into_iter().collect(),
                 files: reuse,
             },
-        };
-        Ok((pinned, response))
+        })
     }
 
     async fn walk(&self) -> Result<Vec<Entry>, String> {
@@ -1104,6 +1276,10 @@ impl StateEngine {
                 .await
                 .map_err(|e| format!("read {}: {e}", path.display()))?,
         );
+        self.put_body(&put, body).await
+    }
+
+    async fn put_body(&self, put: &pb::PresignedPut, body: Bytes) -> Result<u64, String> {
         let size = body.len() as u64;
         send_retrying(&format!("put {}", put.chunk_id), || {
             self.http.put(&put.url).body(body.clone())
@@ -1168,6 +1344,12 @@ struct Opened {
     manifest_id: String,
     gets: Vec<pb::PresignedGet>,
     scope: Option<pb::RestoreScope>,
+}
+
+struct Cut {
+    response: pb::PlanResponse,
+    manifest: Vec<u8>,
+    known: Known,
 }
 
 /// The snapshot waiting for Upload.
@@ -1310,10 +1492,195 @@ struct Packable {
     prev: Option<Reuse>,
 }
 
-/// Splits byte streams into content-defined chunks and spools the ones the store lacks.
+#[derive(Clone, Copy)]
+enum ChunkOut<'a> {
+    Spool(&'a Path),
+    Offer(&'a Offers),
+}
+
+impl ChunkOut<'_> {
+    // the copy is on disk now, so the free space a spill sees already leaves it out
+    fn db_copied(&self) {
+        if let ChunkOut::Offer(offers) = self {
+            offers.db.store(0, Ordering::Relaxed);
+        }
+    }
+
+    async fn send(&self, keys: &Arc<Keys>, id: String, chunk: Bytes) -> Result<(), String> {
+        match self {
+            ChunkOut::Spool(spool) => {
+                write_sealed(Arc::clone(keys), &spool.join(&id), id, chunk).await
+            }
+            ChunkOut::Offer(offers) => offers.offer(keys, id, chunk).await,
+        }
+    }
+}
+
+async fn write_sealed(
+    keys: Arc<Keys>,
+    path: &Path,
+    id: String,
+    chunk: Bytes,
+) -> Result<(), String> {
+    let sealed = seal_off_thread(keys, id, chunk).await?;
+    tokio::fs::write(path, sealed)
+        .await
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn leaves_reserve(free: u64, total: u64, need: u64, db: u64) -> bool {
+    free.saturating_sub(need) >= SPILL_RESERVE.max(total / 20).saturating_add(db)
+}
+
+fn ended_early(ended: Result<(pb::PresignedPut, pb::TransferProgress), String>) -> StateError {
+    StateError::Failed(match ended {
+        Ok(_) => "the manifest came before every offer and the plan".to_owned(),
+        Err(e) => e,
+    })
+}
+
+async fn seal_off_thread(keys: Arc<Keys>, id: String, chunk: Bytes) -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(move || keys.seal(&id, &chunk))
+        .await
+        .map_err(|e| format!("seal task: {e}"))?
+}
+
+/// The chunks a Save cut and has not put. At most TRANSFERS are offered and not yet put, a slot each, so the api signs
+/// a put only as the agent can use it. The cut keeps an offered chunk in memory; when every slot is taken it seals the
+/// chunk into the spill while the disk keeps its reserve, to offer once the cut is done, and waits for a slot otherwise.
+struct Offers {
+    slots: Arc<Semaphore>,
+    spill: PathBuf,
+    db: AtomicU64,
+    queued: std::sync::Mutex<VecDeque<(String, PathBuf, u64)>>,
+    waiting: std::sync::Mutex<HashMap<String, Offered>>,
+    out: mpsc::Sender<pb::SaveResponse>,
+}
+
+enum Offered {
+    InMemory(Bytes, OwnedSemaphorePermit),
+    Spilled {
+        path: PathBuf,
+        size: u64,
+        _slot: OwnedSemaphorePermit,
+    },
+}
+
+impl Offered {
+    fn size(&self) -> u64 {
+        match self {
+            Offered::InMemory(chunk, _) => chunk.len() as u64,
+            Offered::Spilled { size, .. } => *size,
+        }
+    }
+
+    async fn discard(self) {
+        if let Offered::Spilled { path, .. } = self {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+impl Offers {
+    fn new(out: mpsc::Sender<pb::SaveResponse>, spill: PathBuf, db: u64) -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(TRANSFERS)),
+            spill,
+            db: AtomicU64::new(db),
+            queued: std::sync::Mutex::default(),
+            waiting: std::sync::Mutex::default(),
+            out,
+        }
+    }
+
+    async fn offer(&self, keys: &Arc<Keys>, id: String, chunk: Bytes) -> Result<(), String> {
+        let size = chunk.len() as u64;
+        let slot = match Arc::clone(&self.slots).try_acquire_owned() {
+            Ok(slot) => slot,
+            Err(TryAcquireError::Closed) => return Err("offer slot: closed".to_owned()),
+            Err(TryAcquireError::NoPermits) => match self.spilled(keys, &id, &chunk).await {
+                Some(path) => {
+                    crate::lock(&self.queued).push_back((id, path, size));
+                    return Ok(());
+                }
+                None => self.slot().await?,
+            },
+        };
+        self.send(id, Offered::InMemory(chunk, slot)).await
+    }
+
+    async fn drain(&self) -> Result<(), String> {
+        loop {
+            let Some((id, path, size)) = crate::lock(&self.queued).pop_front() else {
+                return Ok(());
+            };
+            let _slot = self.slot().await?;
+            self.send(id, Offered::Spilled { path, size, _slot })
+                .await?;
+        }
+    }
+
+    async fn send(&self, id: String, offered: Offered) -> Result<(), String> {
+        let size = offered.size();
+        crate::lock(&self.waiting).insert(id.clone(), offered);
+        self.out
+            .send(pb::SaveResponse {
+                offers: vec![pb::ChunkRef { id, size }],
+                ..Default::default()
+            })
+            .await
+            .map_err(|_| "the save stream closed".to_owned())
+    }
+
+    async fn slot(&self) -> Result<OwnedSemaphorePermit, String> {
+        Arc::clone(&self.slots)
+            .acquire_owned()
+            .await
+            .map_err(|e| format!("offer slot: {e}"))
+    }
+
+    // none when the disk would keep less than its reserve or the write fails, as on a full disk
+    async fn spilled(&self, keys: &Arc<Keys>, id: &str, chunk: &Bytes) -> Option<PathBuf> {
+        tokio::fs::create_dir_all(&self.spill).await.ok()?;
+        let (free, total) = crate::sys::disk_space(&self.spill).ok()?;
+        if !leaves_reserve(
+            free,
+            total,
+            chunk.len() as u64,
+            self.db.load(Ordering::Relaxed),
+        ) {
+            return None;
+        }
+        let path = self.spill.join(id);
+        if write_sealed(Arc::clone(keys), &path, id.to_owned(), chunk.clone())
+            .await
+            .is_err()
+        {
+            let _ = tokio::fs::remove_file(&path).await;
+            return None;
+        }
+        Some(path)
+    }
+
+    fn close(&self) {
+        self.slots.close();
+    }
+
+    fn take(&self, id: &str) -> Result<Offered, String> {
+        crate::lock(&self.waiting)
+            .remove(id)
+            .ok_or_else(|| format!("chunk {id} was not offered, or was answered already"))
+    }
+
+    fn unanswered(&self) -> usize {
+        crate::lock(&self.waiting).len()
+    }
+}
+
+/// Splits byte streams into content-defined chunks and hands the ones the last upload did not hold to `out`.
 struct Chunker<'a> {
     keys: Arc<Keys>,
-    spool: &'a Path,
+    out: ChunkOut<'a>,
     known: &'a HashSet<String>,
     sizes: std::sync::Mutex<HashMap<String, u64>>,
 }
@@ -1439,21 +1806,10 @@ impl Chunker<'_> {
             tokio::task::spawn_blocking(move || keys.id(&chunk).map(|id| (id, chunk)))
                 .await
                 .map_err(|e| format!("id task: {e}"))??;
-        if crate::lock(&self.sizes).insert(id.clone(), len).is_some() {
-            return Ok(id);
+        let first = crate::lock(&self.sizes).insert(id.clone(), len).is_none();
+        if first && !self.known.contains(&id) {
+            self.out.send(&self.keys, id.clone(), chunk).await?;
         }
-        if self.known.contains(&id) {
-            return Ok(id);
-        }
-        let keys = Arc::clone(&self.keys);
-        let (id, sealed) =
-            tokio::task::spawn_blocking(move || keys.seal(&id, &chunk).map(|s| (id, s)))
-                .await
-                .map_err(|e| format!("seal task: {e}"))??;
-        let path = self.spool.join(&id);
-        tokio::fs::write(&path, sealed)
-            .await
-            .map_err(|e| format!("spool {}: {e}", path.display()))?;
         Ok(id)
     }
 }
@@ -1517,6 +1873,73 @@ impl Meter {
 enum Failure {
     Transient(String),
     Final(String),
+}
+
+async fn first_plan<S>(reqs: &mut S) -> Result<pb::PlanRequest, StateError>
+where
+    S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
+{
+    let first = reqs
+        .next()
+        .await
+        .ok_or_else(|| "the save stream ended before its plan".to_owned())??;
+    first
+        .plan
+        .ok_or_else(|| StateError::Invalid("the first save message carries no plan".to_owned()))
+}
+
+fn keys_of(req: &pb::PlanRequest) -> Result<(Arc<Keys>, &str), StateError> {
+    let key = req
+        .key
+        .as_ref()
+        .ok_or_else(|| StateError::Invalid("missing key".to_owned()))?;
+    let keys = Keys::derive(&key.key).map_err(StateError::Invalid)?;
+    Ok((Arc::new(keys), &key.key_id))
+}
+
+fn is_quiesced(req: &pb::PlanRequest) -> bool {
+    req.consistency == i32::from(pb::Consistency::Quiesced)
+}
+
+async fn unpin(pinned: &mut Option<Pinned>) {
+    if let Some(old) = pinned.take() {
+        let _ = tokio::fs::remove_dir_all(&old.spool).await;
+    }
+}
+
+async fn send_plan(
+    out: &mpsc::Sender<pb::SaveResponse>,
+    plan: pb::PlanResponse,
+) -> Result<(), String> {
+    let pages = plan_pages(plan);
+    let last = pages.len() - 1;
+    for (i, page) in pages.into_iter().enumerate() {
+        let msg = pb::SaveResponse {
+            plan: Some(page),
+            planned: i == last,
+            ..Default::default()
+        };
+        out.send(msg)
+            .await
+            .map_err(|_| "the save stream closed".to_owned())?;
+    }
+    Ok(())
+}
+
+pub fn plan_pages(mut plan: pb::PlanResponse) -> Vec<pb::PlanResponse> {
+    let mut chunks = std::mem::take(&mut plan.chunks).into_iter();
+    plan.chunks = chunks.by_ref().take(PLAN_PAGE).collect();
+    let mut pages = vec![plan];
+    loop {
+        let page: Vec<pb::ChunkRef> = chunks.by_ref().take(PLAN_PAGE).collect();
+        if page.is_empty() {
+            return pages;
+        }
+        pages.push(pb::PlanResponse {
+            chunks: page,
+            ..pb::PlanResponse::default()
+        });
+    }
 }
 
 /// The contract layout: the desktop user's home and the workspace.
@@ -1932,6 +2355,18 @@ mod tests {
     }
 
     #[test]
+    fn a_spill_leaves_a_gib_or_a_twentieth_of_the_disk_free_past_the_agent_db_copy() {
+        let gib = 1 << 30;
+        assert!(leaves_reserve(gib + 10, 4 * gib, 10, 0));
+        assert!(!leaves_reserve(gib + 9, 4 * gib, 10, 0));
+        assert!(leaves_reserve(5 * gib + 10, 100 * gib, 10, 0));
+        assert!(!leaves_reserve(5 * gib + 9, 100 * gib, 10, 0));
+        assert!(!leaves_reserve(10, 4 * gib, 20, 0));
+        assert!(leaves_reserve(3 * gib + 10, 4 * gib, 10, 2 * gib));
+        assert!(!leaves_reserve(3 * gib + 9, 4 * gib, 10, 2 * gib));
+    }
+
+    #[test]
     fn a_new_small_file_moves_no_cut_outside_its_own_pack() {
         let files =
             || (0..3000u64).map(|i| small_file(&format!("f{i:05}"), 1 + i * 7919 % 200_000));
@@ -1989,7 +2424,7 @@ mod tests {
         let known = HashSet::new();
         let chunker = Chunker {
             keys: Arc::new(Keys::derive(&[7u8; 32]).unwrap()),
-            spool: dir.path(),
+            out: ChunkOut::Spool(dir.path()),
             known: &known,
             sizes: std::sync::Mutex::new(HashMap::new()),
         };
@@ -2377,7 +2812,7 @@ mod tests {
         let known = HashSet::new();
         let chunker = Chunker {
             keys: Arc::new(Keys::derive(&[7u8; 32]).unwrap()),
-            spool: dir.path(),
+            out: ChunkOut::Spool(dir.path()),
             known: &known,
             sizes: std::sync::Mutex::new(HashMap::new()),
         };

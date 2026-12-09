@@ -83,6 +83,9 @@ func TestDialerAddsNoCredentialOfItsOwn(t *testing.T) {
 	if err := newDialer(t).Plan(t.Context(), "cb-1", ep, &agentv1.PlanRequest{}, collect(new([]*agentv1.PlanResponse))); status.Code(err) != codes.Unauthenticated {
 		t.Errorf("Plan without a credential: %v, want Unauthenticated", err)
 	}
+	if err := newDialer(t).Save(t.Context(), "cb-1", ep, &agentv1.SaveRequest{}, func(*agentv1.SaveResponse) (*agentv1.SaveRequest, error) { return nil, nil }); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("Save without a credential: %v, want Unauthenticated", err)
+	}
 }
 
 func TestPlanFallsBackToUnaryPlanOnAnAgentWithoutPlanPages(t *testing.T) {
@@ -103,6 +106,35 @@ func TestPlanTakesAChunkListLargerThanOneMessage(t *testing.T) {
 	})
 	if err != nil || chunks != bigPlanPages*bigPlanPage || bytes <= MaxMessageSize {
 		t.Errorf("Plan = %d chunks in %d bytes, %v; want %d chunks past %d bytes", chunks, bytes, err, bigPlanPages*bigPlanPage, MaxMessageSize)
+	}
+}
+
+func TestSaveSendsBackEachAnswerAndEndsOnTheAgentsLastMessage(t *testing.T) {
+	ep := machines.TCPEndpoint(serveState(t, &fakeState{}))
+	var got []*agentv1.SaveResponse
+	err := newDialer(t).Save(credCtx(t), "cb-1", ep, &agentv1.SaveRequest{Plan: &agentv1.PlanRequest{Parent: "p1"}}, func(msg *agentv1.SaveResponse) (*agentv1.SaveRequest, error) {
+		got = append(got, msg)
+		switch {
+		case len(msg.GetOffers()) > 0:
+			return &agentv1.SaveRequest{Puts: []*agentv1.PresignedPut{{ChunkId: msg.GetOffers()[0].GetId(), Url: "u"}}}, nil
+		case msg.GetPlanned():
+			return &agentv1.SaveRequest{Manifest: &agentv1.PresignedPut{ChunkId: "s1", Url: "m"}}, nil
+		}
+		return nil, nil
+	})
+	if err != nil || len(got) != 3 || got[2].GetProgress().GetManifestId() != "s1" || got[2].GetProgress().GetDoneChunks() != 1 {
+		t.Errorf("Save = %v, %v", got, err)
+	}
+}
+
+func TestSaveReportsAnAgentWithoutIt(t *testing.T) {
+	ep := machines.TCPEndpoint(serveState(t, unaryPlan{}))
+	err := newDialer(t).Save(t.Context(), "cb-1", ep, &agentv1.SaveRequest{}, func(*agentv1.SaveResponse) (*agentv1.SaveRequest, error) {
+		t.Error("answer called for an agent without Save")
+		return nil, nil
+	})
+	if !errors.Is(err, ErrNoSave) {
+		t.Errorf("Save on an agent without it = %v, want ErrNoSave", err)
 	}
 }
 
@@ -162,6 +194,30 @@ func (fakeState) Upload(req *agentv1.UploadRequest, stream grpc.ServerStreamingS
 		}
 	}
 	return nil
+}
+
+func (fakeState) Save(stream grpc.BidiStreamingServer[agentv1.SaveRequest, agentv1.SaveResponse]) error {
+	if err := checkCredential(stream.Context()); err != nil {
+		return err
+	}
+	first, err := stream.Recv()
+	if err != nil || first.GetPlan().GetParent() != "p1" {
+		return status.Errorf(codes.InvalidArgument, "first = %v, %v", first, err)
+	}
+	if err := stream.Send(&agentv1.SaveResponse{Offers: []*agentv1.ChunkRef{{Id: "a"}}}); err != nil {
+		return err
+	}
+	if puts, err := stream.Recv(); err != nil || puts.GetPuts()[0].GetChunkId() != "a" {
+		return status.Errorf(codes.InvalidArgument, "puts = %v, %v", puts, err)
+	}
+	if err := stream.Send(&agentv1.SaveResponse{Plan: &agentv1.PlanResponse{SnapshotId: "s1"}, Planned: true}); err != nil {
+		return err
+	}
+	manifest, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	return stream.Send(&agentv1.SaveResponse{Progress: &agentv1.TransferProgress{DoneChunks: 1, Finished: true, ManifestId: manifest.GetManifest().GetChunkId()}})
 }
 
 func (fakeState) Restore(stream grpc.BidiStreamingServer[agentv1.RestoreRequest, agentv1.TransferProgress]) error {

@@ -206,36 +206,41 @@ func TestAFirstSaveWhoseUserStateAnotherReplicaDeletesDuringItsUploadLeavesNothi
 	}
 }
 
-func TestAFirstSaveAfterAnotherReplicaDeletedTheAccountWritesNoIndex(t *testing.T) {
-	st := newVersionedStore()
-	agent := newFakeAgent(st.fakeStore)
-	layer := st.layer(agent)
-	shared, dsn := clustertest.OpenDSN(t)
-	layer.shared = shared
-	other := st.layer(agent)
-	other.shared = clustertest.OpenReplica(t, dsn)
-	svc := &Service{state: other}
-	var gone atomic.Bool
-	layer.accountExists = func(context.Context, string) (bool, error) { return !gone.Load(), nil }
-	p := statePath{user: alice, box: aliceBox}
-	agent.byBox = map[string][]string{"a": hexIDs("c1")}
-	var once sync.Once
-	st.before = func(action, key string) {
-		if action != "get" || key != p.index() {
-			return
-		}
-		once.Do(func() {
-			if err := svc.DeleteState(t.Context(), alice); err != nil {
-				t.Errorf("DeleteState before the save reads the index: %v", err)
+func TestAFirstSaveAfterAnotherReplicaDeletedTheAccountWritesNothing(t *testing.T) {
+	for _, streams := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streams=%t", streams), func(t *testing.T) {
+			st := newVersionedStore()
+			agent := newFakeAgent(st.fakeStore)
+			agent.streams = streams
+			layer := st.layer(agent)
+			shared, dsn := clustertest.OpenDSN(t)
+			layer.shared = shared
+			other := st.layer(agent)
+			other.shared = clustertest.OpenReplica(t, dsn)
+			svc := &Service{state: other}
+			var gone atomic.Bool
+			layer.accountExists = func(context.Context, string) (bool, error) { return !gone.Load(), nil }
+			p := statePath{user: alice, box: aliceBox}
+			agent.byBox = map[string][]string{"a": hexIDs("c1")}
+			var once sync.Once
+			st.before = func(action, key string) {
+				if action != "get" || key != p.index() {
+					return
+				}
+				once.Do(func() {
+					if err := svc.DeleteState(t.Context(), alice); err != nil {
+						t.Errorf("DeleteState before the save reads the index: %v", err)
+					}
+					gone.Store(true)
+				})
 			}
-			gone.Store(true)
+			if _, err := layer.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress); !errors.Is(err, errStateDeleted) {
+				t.Errorf("first save of a deleted account = %v; want errStateDeleted", err)
+			}
+			if left, err := st.List(t.Context(), alice+"/"); err != nil || len(left) > 0 {
+				t.Errorf("objects under the deleted user = %v, %v; want none", left, err)
+			}
 		})
-	}
-	if _, err := layer.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress); !errors.Is(err, errStateDeleted) {
-		t.Errorf("first save of a deleted account = %v; want errStateDeleted", err)
-	}
-	if left, err := st.List(t.Context(), alice+"/"); err != nil || len(left) > 0 {
-		t.Errorf("objects under the deleted user = %v, %v; want none", left, err)
 	}
 }
 
@@ -553,6 +558,32 @@ func TestSavesWaitingForTheirCommitKeepTheirSaveSlots(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Errorf("save: %v", err)
 		}
+	}
+}
+
+func TestAStreamedFirstSaveCommitsNoChunkAGCDeletedUnderIt(t *testing.T) {
+	st := newVersionedStore()
+	agent := newFakeAgent(st.fakeStore)
+	agent.streams = true
+	layer := st.layer(agent)
+	layer.shared = clustertest.Open(t)
+	p := statePath{user: alice, box: aliceBox}
+	agent.byBox = map[string][]string{"a": hexIDs("c1", "c2")}
+	var once sync.Once
+	st.before = func(action, key string) {
+		if action != "put" || key != p.chunk(hexID("c2")) {
+			return
+		}
+		// a gc a day on sees c1 as settled as a chunk an interrupted save left
+		once.Do(func() {
+			if _, err := layer.collect(t.Context(), alice, GCOptions{DeleteBatch: 1000}, time.Now().Add(gcGrace+time.Hour), everyBoxLive); err != nil {
+				t.Errorf("gc between the save's puts: %v", err)
+			}
+		})
+	}
+	_, err := layer.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress)
+	if err == nil && !st.has(p.chunk(hexID("c1"))) {
+		t.Error("the save committed a snapshot whose chunk c1 the gc deleted")
 	}
 }
 

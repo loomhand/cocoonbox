@@ -51,6 +51,7 @@ var (
 type StateAgents interface {
 	Plan(ctx context.Context, box string, ep machines.Endpoint, req *agentv1.PlanRequest, page dialer.PlanPageFunc) error
 	Upload(ctx context.Context, box string, ep machines.Endpoint, req *agentv1.UploadRequest, progress dialer.ProgressFunc) (*agentv1.TransferProgress, error)
+	Save(ctx context.Context, box string, ep machines.Endpoint, first *agentv1.SaveRequest, answer dialer.SaveFunc) error
 	Restore(ctx context.Context, box string, ep machines.Endpoint, reqs dialer.RestoreRequests, progress dialer.ProgressFunc) (*agentv1.TransferProgress, error)
 	RestorePaths(ctx context.Context, box string, ep machines.Endpoint, reqs dialer.RestoreRequests, progress dialer.ProgressFunc) (*agentv1.TransferProgress, error)
 }
@@ -282,24 +283,43 @@ func (l *stateLayer) finish(ctx context.Context, p statePath, keyID string, rec 
 }
 
 func (l *stateLayer) snapshot(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc) (*snapshotRecord, error) {
+	rec, err := l.stream(ctx, auth, p, ep, key, consistency, parent, progress)
+	if errors.Is(err, dialer.ErrNoSave) {
+		return l.planUpload(ctx, auth, p, ep, key, consistency, parent, progress)
+	}
+	return rec, err
+}
+
+// stream saves through State.Save, which puts each chunk the index lacks as the agent cuts it.
+func (l *stateLayer) stream(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc) (*snapshotRecord, error) {
+	stored, generation, indexed, err := l.index(ctx, p, key.GetKeyId())
+	if err != nil {
+		return nil, err
+	}
+	s := &streamedSave{l: l, ctx: ctx, p: p, keyID: key.GetKeyId(), consistency: consistency, progress: progress, stored: stored, indexed: indexed, put: map[string]bool{}}
+	first := &agentv1.SaveRequest{Plan: &agentv1.PlanRequest{Key: key, Consistency: consistency, Parent: parent}}
+	if err := l.agents.Save(auth(ctx), p.box, ep, first, s.answer); err != nil {
+		if errors.Is(err, dialer.ErrNoSave) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("save: %w", err)
+	}
+	if s.rec == nil || s.final == nil {
+		return nil, errors.New("save: the agent ended the save without its plan and manifest")
+	}
+	if id := s.final.GetManifestId(); id != s.rec.ID {
+		return nil, fmt.Errorf("agent finished manifest %q, want %s", id, s.rec.ID)
+	}
+	s.rec.indexGeneration, s.rec.indexed = generation, s.indexed
+	return s.rec, nil
+}
+
+func (l *stateLayer) planUpload(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc) (*snapshotRecord, error) {
 	var rec *snapshotRecord
 	err := l.agents.Plan(auth(ctx), p.box, ep, &agentv1.PlanRequest{Key: key, Consistency: consistency, Parent: parent}, func(page *agentv1.PlanResponse) error {
-		if rec == nil {
-			if !objectID.MatchString(page.GetSnapshotId()) {
-				return fmt.Errorf("agent returned invalid snapshot id %q", page.GetSnapshotId())
-			}
-			rec = &snapshotRecord{
-				ID: page.GetSnapshotId(), Consistency: consistency.String(), TakenAtMs: page.GetTakenAtMs(),
-				Files: page.GetFiles(), LogicalBytes: page.GetLogicalBytes(), ChangedFiles: page.ChangedFiles,
-			}
-		}
-		for _, c := range page.GetChunks() {
-			if !objectID.MatchString(c.GetId()) {
-				return fmt.Errorf("agent returned invalid chunk id %q", c.GetId())
-			}
-			rec.Chunks = append(rec.Chunks, chunk{ID: c.GetId(), Size: c.GetSize()})
-		}
-		return nil
+		var err error
+		rec, err = addPlanPage(rec, page, consistency)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
@@ -307,11 +327,7 @@ func (l *stateLayer) snapshot(ctx context.Context, auth agentAuth, p statePath, 
 	if rec == nil {
 		return nil, errors.New("plan: agent sent no plan")
 	}
-	stored, generation, indexed, err := l.index(ctx, p, key.GetKeyId())
-	if err == nil && !indexed {
-		err = l.retry(ctx, func() error { return l.openIndex(ctx, p, key.GetKeyId()) })
-		indexed = true
-	}
+	stored, generation, indexed, err := l.readIndex(ctx, p, key.GetKeyId())
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +347,16 @@ func (l *stateLayer) snapshot(ctx context.Context, auth agentAuth, p statePath, 
 		return nil, err
 	}
 	return rec, nil
+}
+
+// readIndex reads the user's chunk index, opening one when there is none.
+func (l *stateLayer) readIndex(ctx context.Context, p statePath, keyID string) (stored map[string]bool, generation int64, indexed bool, err error) {
+	stored, generation, indexed, err = l.index(ctx, p, keyID)
+	if err == nil && !indexed {
+		err = l.retry(ctx, func() error { return l.openIndex(ctx, p, keyID) })
+		indexed = true
+	}
+	return stored, generation, indexed, err
 }
 
 // upload sends missing in batches presigned just before each call, and the manifest with the last batch.
@@ -809,6 +835,136 @@ func (l *stateLayer) lockRestore(ctx context.Context, p statePath) (func(), erro
 		return func() {}, nil
 	}
 	return l.shared.LockLongAll(ctx, cluster.Advisory{Name: "delete:" + p.user, Shared: true}, cluster.Advisory{Name: "box:" + p.boxDir()})
+}
+
+// streamedSave answers the messages of one State.Save from the index read before it.
+type streamedSave struct {
+	l           *stateLayer
+	ctx         context.Context
+	p           statePath
+	keyID       string
+	consistency agentv1.Consistency
+	progress    dialer.ProgressFunc
+	stored      map[string]bool
+	// indexed is false until the save opens the user's first index, before its first put or at its plan.
+	indexed bool
+	// put holds the offered chunks the agent was told to put.
+	put   map[string]bool
+	rec   *snapshotRecord
+	final *agentv1.TransferProgress
+}
+
+func (s *streamedSave) answer(msg *agentv1.SaveResponse) (*agentv1.SaveRequest, error) {
+	if tp := msg.GetProgress(); tp != nil {
+		s.progress(tp)
+		if tp.GetFinished() {
+			s.final = tp
+		}
+	}
+	if len(msg.GetOffers()) > 0 {
+		return s.answerOffers(msg.GetOffers())
+	}
+	if msg.GetPlan() != nil {
+		rec, err := addPlanPage(s.rec, msg.GetPlan(), s.consistency)
+		if err != nil {
+			return nil, err
+		}
+		s.rec = rec
+	}
+	if !msg.GetPlanned() {
+		return nil, nil
+	}
+	return s.answerPlanned()
+}
+
+func (s *streamedSave) answerPlanned() (*agentv1.SaveRequest, error) {
+	if s.rec == nil {
+		return nil, errors.New("agent sent no plan")
+	}
+	if err := s.countNew(); err != nil {
+		return nil, err
+	}
+	if err := s.openIndex(); err != nil {
+		return nil, err
+	}
+	manifest, err := s.l.store.PresignPut(s.ctx, s.p.manifest(s.rec.ID))
+	if err != nil {
+		return nil, err
+	}
+	return &agentv1.SaveRequest{Manifest: &agentv1.PresignedPut{ChunkId: s.rec.ID, Url: manifest.URL}}, nil
+}
+
+func (s *streamedSave) answerOffers(offers []*agentv1.ChunkRef) (*agentv1.SaveRequest, error) {
+	reply := &agentv1.SaveRequest{}
+	for _, c := range offers {
+		id := c.GetId()
+		if !objectID.MatchString(id) {
+			return nil, fmt.Errorf("agent offered invalid chunk id %q", id)
+		}
+		if s.stored[id] {
+			reply.Held = append(reply.Held, id)
+			continue
+		}
+		if err := s.openIndex(); err != nil {
+			return nil, err
+		}
+		put, err := s.l.store.PresignPut(s.ctx, s.p.chunk(id))
+		if err != nil {
+			return nil, err
+		}
+		s.put[id] = true
+		reply.Puts = append(reply.Puts, &agentv1.PresignedPut{ChunkId: id, Url: put.URL})
+	}
+	return reply, nil
+}
+
+// openIndex runs before the first put, so an erased account refuses the save before it writes and the gc bumps the generation over what it puts.
+func (s *streamedSave) openIndex() error {
+	if s.indexed {
+		return nil
+	}
+	if err := s.l.retry(s.ctx, func() error { return s.l.openIndex(s.ctx, s.p, s.keyID) }); err != nil {
+		return err
+	}
+	s.indexed = true
+	return nil
+}
+
+// countNew counts the referenced chunks this save put; one neither stored nor offered is one the agent's last upload held and the store has since lost.
+func (s *streamedSave) countNew() error {
+	seen := map[string]bool{}
+	for _, c := range s.rec.Chunks {
+		if s.stored[c.ID] || seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		if !s.put[c.ID] {
+			return status.Errorf(codes.InvalidArgument, "the store lacks chunk %s, which the agent did not offer; plan again without a parent", c.ID)
+		}
+		s.rec.NewChunks++
+		s.rec.UploadedBytes += c.Size
+	}
+	return nil
+}
+
+// addPlanPage adds a page of a plan to rec, which the first page creates.
+func addPlanPage(rec *snapshotRecord, page *agentv1.PlanResponse, consistency agentv1.Consistency) (*snapshotRecord, error) {
+	if rec == nil {
+		if !objectID.MatchString(page.GetSnapshotId()) {
+			return nil, fmt.Errorf("agent returned invalid snapshot id %q", page.GetSnapshotId())
+		}
+		rec = &snapshotRecord{
+			ID: page.GetSnapshotId(), Consistency: consistency.String(), TakenAtMs: page.GetTakenAtMs(),
+			Files: page.GetFiles(), LogicalBytes: page.GetLogicalBytes(), ChangedFiles: page.ChangedFiles,
+		}
+	}
+	for _, c := range page.GetChunks() {
+		if !objectID.MatchString(c.GetId()) {
+			return nil, fmt.Errorf("agent returned invalid chunk id %q", c.GetId())
+		}
+		rec.Chunks = append(rec.Chunks, chunk{ID: c.GetId(), Size: c.GetSize()})
+	}
+	return rec, nil
 }
 
 // batches splits missing into runs of at most pageSize chunks and maxBatchBytes; nothing missing gives one empty batch for the manifest.

@@ -1574,6 +1574,99 @@ async fn plan(h: &Harness, consistency: pb::Consistency, parent: &str) -> pb::Pl
     try_plan(h, consistency, parent).await.unwrap()
 }
 
+#[derive(Debug, Default)]
+struct Saved {
+    snapshot_id: String,
+    offered: usize,
+    put: usize,
+}
+
+// a file where the spill directory goes fails every spill, as a full disk does; it goes in once an answer shows the
+// agent started, since starting clears the agent's work dir
+async fn block_spill(
+    h: &Harness,
+    client: &mut cocoonbox_agent::pb::state_client::StateClient<Channel>,
+) {
+    let keyless = client.plan(authed(pb::PlanRequest::default())).await;
+    assert_eq!(keyless.unwrap_err().code(), tonic::Code::InvalidArgument);
+    let work = h.dir.path().join("state/state");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("spill"), b"not a directory").unwrap();
+}
+
+fn save_start(parent: &str) -> pb::SaveRequest {
+    pb::SaveRequest {
+        plan: Some(pb::PlanRequest {
+            key: Some(state_key()),
+            consistency: pb::Consistency::Live.into(),
+            parent: parent.into(),
+        }),
+        ..Default::default()
+    }
+}
+
+// answers each offer from what the store holds, and checks no chunk was spooled before the manifest goes
+async fn save(h: &Harness, base: &str, objects: &Objects, parent: &str) -> Saved {
+    let put = |id: &str| pb::PresignedPut {
+        chunk_id: id.into(),
+        url: format!("{base}/{id}"),
+    };
+    let work = h.home.parent().unwrap().join("state/state");
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    tx.send(save_start(parent)).await.unwrap();
+    let mut stream = state_client(h)
+        .await
+        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut saved = Saved::default();
+    let mut last = None;
+    while let Some(msg) = stream.message().await.unwrap() {
+        if !msg.offers.is_empty() {
+            let mut reply = pb::SaveRequest::default();
+            for c in msg.offers {
+                saved.offered += 1;
+                if objects.lock().unwrap().contains_key(&c.id) {
+                    reply.held.push(c.id);
+                } else {
+                    saved.put += 1;
+                    reply.puts.push(put(&c.id));
+                }
+            }
+            tx.send(reply).await.unwrap();
+        }
+        if let Some(page) = msg.plan
+            && !page.snapshot_id.is_empty()
+        {
+            saved.snapshot_id = page.snapshot_id;
+        }
+        if msg.planned {
+            let spooled: Vec<_> = std::fs::read_dir(&work)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .filter(|n| n.to_string_lossy().starts_with("spool"))
+                .collect();
+            assert!(spooled.is_empty(), "{spooled:?}");
+            tx.send(pb::SaveRequest {
+                manifest: Some(put(&saved.snapshot_id)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        if msg.progress.is_some() {
+            last = msg.progress;
+        }
+    }
+    let last = last.unwrap();
+    assert!(last.finished);
+    assert_eq!(last.manifest_id, saved.snapshot_id);
+    assert_eq!(last.done_chunks as usize, saved.put);
+    assert!(objects.lock().unwrap().contains_key(&saved.snapshot_id));
+    saved
+}
+
 async fn try_plan(
     h: &Harness,
     consistency: pb::Consistency,
@@ -5328,6 +5421,234 @@ async fn state_round_trip_is_incremental_and_restores_files_and_agent_db() {
         !ids.contains(&intruder),
         "agent.db was not restored: {ids:?}"
     );
+}
+
+#[tokio::test]
+async fn save_puts_what_the_store_lacks_as_it_cuts_and_spools_nothing() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    let big = noise(9 << 20, 11);
+    std::fs::create_dir_all(h.home.join("Documents")).unwrap();
+    std::fs::write(h.home.join("Documents/big.bin"), &big).unwrap();
+    std::fs::write(h.workspace.join("notes.txt"), b"first").unwrap();
+
+    let first = save(&h, &base, &objects, "").await;
+    assert!(first.put > 2, "{first:?}");
+    assert_eq!(first.put, first.offered);
+
+    std::fs::write(h.workspace.join("notes.txt"), b"second").unwrap();
+    let second = save(&h, &base, &objects, &first.snapshot_id).await;
+    assert!(second.offered <= 2, "incremental offered {second:?}");
+    let whole = save(&h, &base, &objects, "").await;
+    assert!(whole.offered > second.offered, "{whole:?}");
+    assert_eq!(whole.put, 0, "the store held every chunk: {whole:?}");
+
+    std::fs::write(h.workspace.join("notes.txt"), b"third").unwrap();
+    std::fs::remove_file(h.home.join("Documents/big.bin")).unwrap();
+    let done = restore(&h, &base, &objects, &second.snapshot_id)
+        .await
+        .unwrap();
+    assert!(done.finished);
+    assert_eq!(
+        std::fs::read(h.home.join("Documents/big.bin")).unwrap(),
+        big
+    );
+    assert_eq!(
+        std::fs::read(h.workspace.join("notes.txt")).unwrap(),
+        b"second"
+    );
+}
+
+#[tokio::test]
+async fn a_quiesced_save_ends_its_pause_with_the_cut_and_offers_its_spill_32_at_a_time() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    let big = noise(96 << 20, 5);
+    std::fs::write(h.workspace.join("big.bin"), &big).unwrap();
+    let spill = h.dir.path().join("state/state/spill");
+    let mut mcp = McpClient::connect(&h).await;
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let mut start = save_start("");
+    start.plan.as_mut().unwrap().consistency = pb::Consistency::Quiesced.into();
+    tx.send(start).await.unwrap();
+    let mut stream = state_client(&h)
+        .await
+        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut waiting = Vec::new();
+    while waiting.len() < 32 {
+        let msg = stream.message().await.unwrap().unwrap();
+        waiting.extend(msg.offers.into_iter().map(|c| c.id));
+    }
+    let ran = tokio::time::timeout(
+        Duration::from_secs(30),
+        mcp.call("shell", json!({"command": "echo ran"})),
+    )
+    .await
+    .expect("the pause outlived the cut, waiting on unanswered offers");
+    assert_eq!(ran["isError"], false, "{ran}");
+    let more = tokio::time::timeout(Duration::from_secs(1), stream.message()).await;
+    assert!(
+        more.is_err(),
+        "a 33rd offer came before an answer: {more:?}"
+    );
+    assert!(std::fs::read_dir(&spill).unwrap().count() > 0);
+
+    let put = |id: &str| pb::PresignedPut {
+        chunk_id: id.into(),
+        url: format!("{base}/{id}"),
+    };
+    let (mut offered, mut snapshot_id, mut last) = (waiting.len(), String::new(), None);
+    loop {
+        if !waiting.is_empty() {
+            let puts = waiting.drain(..).map(|id| put(&id)).collect();
+            tx.send(pb::SaveRequest {
+                puts,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        let Some(msg) = stream.message().await.unwrap() else {
+            break;
+        };
+        offered += msg.offers.len();
+        waiting.extend(msg.offers.into_iter().map(|c| c.id));
+        assert!(
+            waiting.len() <= 32,
+            "{} offers wait for an answer",
+            waiting.len()
+        );
+        if let Some(page) = msg.plan
+            && !page.snapshot_id.is_empty()
+        {
+            snapshot_id = page.snapshot_id;
+        }
+        if msg.planned {
+            tx.send(pb::SaveRequest {
+                manifest: Some(put(&snapshot_id)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        last = msg.progress.or(last);
+    }
+    let last = last.unwrap();
+    assert!(last.finished);
+    assert_eq!(last.done_chunks as usize, offered);
+    assert!(!spill.exists(), "the save left its spill");
+
+    std::fs::remove_file(h.workspace.join("big.bin")).unwrap();
+    assert!(
+        restore(&h, &base, &objects, &snapshot_id)
+            .await
+            .unwrap()
+            .finished
+    );
+    assert_eq!(std::fs::read(h.workspace.join("big.bin")).unwrap(), big);
+}
+
+#[tokio::test]
+async fn a_save_that_cannot_spill_cuts_no_further_while_32_offers_wait_for_an_answer() {
+    let h = Harness::start(Vec::new()).await;
+    std::fs::write(h.workspace.join("big.bin"), noise(96 << 20, 5)).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(save_start("")).await.unwrap();
+    let mut client = state_client(&h).await;
+    block_spill(&h, &mut client).await;
+    let mut stream = client
+        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut offered = 0;
+    while offered < 32 {
+        offered += stream.message().await.unwrap().unwrap().offers.len();
+    }
+    let more = tokio::time::timeout(Duration::from_secs(2), stream.message()).await;
+    assert!(more.is_err(), "a 33rd offer came: {more:?}");
+    assert_eq!(offered, 32);
+}
+
+#[tokio::test]
+async fn a_save_that_fails_while_it_chunks_agent_db_leaves_no_copy_of_it() {
+    let h = Harness::start(Vec::new()).await;
+    // 32 one-chunk files hold every offer slot and nothing can spill, so the cut waits to offer agent.db's chunk
+    for i in 0..32 {
+        std::fs::write(
+            h.workspace.join(format!("f{i}.bin")),
+            noise(256 << 10, i + 10),
+        )
+        .unwrap();
+    }
+    let copies = || {
+        std::fs::read_dir(h.dir.path().join("state/state"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("agent-db-"))
+            .count()
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(save_start("")).await.unwrap();
+    let mut client = state_client(&h).await;
+    block_spill(&h, &mut client).await;
+    let mut stream = client
+        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut offered = 0;
+    while offered < 32 {
+        offered += stream.message().await.unwrap().unwrap().offers.len();
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while copies() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the cut never reached agent.db with 32 offers unanswered");
+    drop(tx);
+    while let Ok(Some(_)) = stream.message().await {}
+    assert_eq!(copies(), 0, "the failed save left its agent.db copy");
+}
+
+#[tokio::test]
+async fn save_refuses_a_put_for_a_chunk_it_did_not_offer() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, _) = fake_store().await;
+    std::fs::write(h.workspace.join("notes.txt"), b"first").unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(save_start("")).await.unwrap();
+    let mut stream = state_client(&h)
+        .await
+        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .await
+        .unwrap()
+        .into_inner();
+    let first = stream.message().await.unwrap().unwrap();
+    assert!(!first.offers.is_empty(), "{first:?}");
+    tx.send(pb::SaveRequest {
+        puts: vec![pb::PresignedPut {
+            chunk_id: "stranger".into(),
+            url: format!("{base}/stranger"),
+        }],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let err = loop {
+        match stream.message().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the save ended without an error"),
+            Err(e) => break e,
+        }
+    };
+    assert!(err.message().contains("stranger"), "{err:?}");
 }
 
 #[tokio::test]

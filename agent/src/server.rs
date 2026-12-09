@@ -29,7 +29,7 @@ use crate::pb::state_server::{State, StateServer};
 use crate::pb::{self, Event, fill_credential_request::Secret};
 use crate::runner::Runtime;
 use crate::shuttle::Split;
-use crate::state::{Pause, StateEngine, StateError};
+use crate::state::{Pause, StateEngine, StateError, plan_pages};
 use crate::toolhost::rpc::{self, Call};
 
 // the api pages chunk URLs at 2048 a message, about 1 MB
@@ -46,9 +46,9 @@ const CONNECTION_WINDOW: u32 = 64 << 20;
 const CONNECTION_GRACE: Duration = Duration::from_millis(1000);
 const DRAIN_LIMIT: Duration = Duration::from_millis(700);
 const CLOSE_LIMIT: Duration = Duration::from_secs(2);
-const PLAN_PAGE: usize = 2048;
 
 type ProgressStream = ReceiverStream<Result<pb::TransferProgress, Status>>;
+type SaveStream = ReceiverStream<Result<pb::SaveResponse, Status>>;
 type PlanStream = tokio_stream::Iter<std::vec::IntoIter<Result<pb::PlanResponse, Status>>>;
 
 /// Admits only the owner's calls: a share reaches the box through MCP alone.
@@ -342,6 +342,7 @@ pub struct StateSvc {
 impl State for StateSvc {
     type PlanPagesStream = PlanStream;
     type UploadStream = ProgressStream;
+    type SaveStream = SaveStream;
     type RestoreStream = ProgressStream;
     type RestorePathsStream = ProgressStream;
 
@@ -365,7 +366,8 @@ impl State for StateSvc {
             .plan(req.into_inner())
             .await
             .map_err(state_status)?;
-        Ok(Response::new(tokio_stream::iter(plan_pages(plan))))
+        let pages: Vec<_> = plan_pages(plan).into_iter().map(Ok).collect();
+        Ok(Response::new(tokio_stream::iter(pages)))
     }
 
     async fn upload(
@@ -376,6 +378,19 @@ impl State for StateSvc {
         let req = req.into_inner();
         Ok(Response::new(progress_stream(move |tx| async move {
             engine.upload(req, tx).await
+        })))
+    }
+
+    async fn save(
+        &self,
+        req: Request<Streaming<pb::SaveRequest>>,
+    ) -> Result<Response<Self::SaveStream>, Status> {
+        let engine = Arc::clone(&self.engine);
+        let reqs = req
+            .into_inner()
+            .map(|r| r.map_err(|s| format!("save stream: {}", s.message())));
+        Ok(Response::new(progress_stream(move |tx| async move {
+            engine.save(reqs, tx).await
         })))
     }
 
@@ -546,10 +561,11 @@ fn incoming(listener: TcpListener) -> TcpIncoming {
     TcpIncoming::from(listener).with_nodelay(Some(true))
 }
 
-/// Runs a transfer and streams its progress; a failure ends the stream with a status.
-fn progress_stream<F, Fut>(op: F) -> ProgressStream
+/// Runs a transfer and streams its messages; a failure ends the stream with a status.
+fn progress_stream<T, F, Fut>(op: F) -> ReceiverStream<Result<T, Status>>
 where
-    F: FnOnce(mpsc::Sender<pb::TransferProgress>) -> Fut + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce(mpsc::Sender<T>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), StateError>> + Send + 'static,
 {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
@@ -571,22 +587,6 @@ where
     ReceiverStream::new(rx)
 }
 
-fn plan_pages(mut plan: pb::PlanResponse) -> Vec<Result<pb::PlanResponse, Status>> {
-    let mut chunks = std::mem::take(&mut plan.chunks).into_iter();
-    plan.chunks = chunks.by_ref().take(PLAN_PAGE).collect();
-    let mut pages = vec![Ok(plan)];
-    loop {
-        let page: Vec<pb::ChunkRef> = chunks.by_ref().take(PLAN_PAGE).collect();
-        if page.is_empty() {
-            return pages;
-        }
-        pages.push(Ok(pb::PlanResponse {
-            chunks: page,
-            ..pb::PlanResponse::default()
-        }));
-    }
-}
-
 fn state_status(e: StateError) -> Status {
     match e {
         StateError::Busy(m) => Status::unavailable(m),
@@ -598,6 +598,7 @@ fn state_status(e: StateError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::PLAN_PAGE;
 
     #[test]
     fn a_plan_goes_out_in_pages_with_its_fields_on_the_first() {
@@ -613,8 +614,7 @@ mod tests {
             files: 3,
             ..pb::PlanResponse::default()
         };
-        let pages: Vec<pb::PlanResponse> =
-            plan_pages(plan).into_iter().map(Result::unwrap).collect();
+        let pages = plan_pages(plan);
         let sizes: Vec<usize> = pages.iter().map(|p| p.chunks.len()).collect();
         assert_eq!(sizes, [PLAN_PAGE, PLAN_PAGE, 1]);
         assert_eq!((pages[0].snapshot_id.as_str(), pages[0].files), ("s", 3));

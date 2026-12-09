@@ -265,6 +265,20 @@ impl Store {
         .await
     }
 
+    /// The bytes of the database, which a copy by `backup_to` takes on disk.
+    pub async fn size(&self) -> Result<u64, String> {
+        let bytes: i64 = self
+            .call(|c| {
+                c.query_row(
+                    "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
+        u64::try_from(bytes).map_err(|e| format!("database size {bytes}: {e}"))
+    }
+
     /// Replaces the database contents with the database at `path`, adding the tables an older copy lacks.
     pub async fn restore_from(&self, path: PathBuf) -> Result<(), String> {
         self.call(move |c| {
@@ -544,6 +558,18 @@ mod tests {
             .map(|a| a.id)
             .collect();
         assert_eq!(left, [owner.id]);
+    }
+
+    #[tokio::test]
+    async fn size_is_what_a_backup_takes_on_disk() {
+        let (dir, store) = open();
+        agent(&store).await;
+        let copy = dir.path().join("copy.db");
+        store.backup_to(copy.clone()).await.unwrap();
+        assert_eq!(
+            store.size().await.unwrap(),
+            std::fs::metadata(copy).unwrap().len()
+        );
     }
 
     #[tokio::test]

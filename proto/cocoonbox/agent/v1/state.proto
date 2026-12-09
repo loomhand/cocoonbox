@@ -18,6 +18,15 @@ service State {
   rpc PlanPages(PlanRequest) returns (stream PlanResponse);
   // Upload writes the listed chunks and the manifest through presigned URLs.
   rpc Upload(UploadRequest) returns (stream TransferProgress);
+  // Save is Plan and Upload in one call that cuts and puts at once: the agent
+  // offers each chunk it cuts that its last upload did not hold, the api
+  // answers each offer with a put or as held, and the agent puts it. At most
+  // 32 offers wait for their answer and put; a chunk cut past that waits sealed
+  // on disk while it has room and is offered once the cut is done, so the cut
+  // waits for answers only on a full disk.
+  // After the last offer come the plan's pages, the last one marked; the api
+  // answers it with the manifest put, and the agent writes the manifest last.
+  rpc Save(stream SaveRequest) returns (stream SaveResponse);
   // Restore replaces the user state with the given manifest. The first message
   // carries the key and the manifest; later messages carry pages of chunk URLs.
   rpc Restore(stream RestoreRequest) returns (stream TransferProgress);
@@ -77,6 +86,28 @@ message UploadRequest {
   // Only the chunks the store does not already hold, at most 2048 per call.
   repeated PresignedPut puts = 3;
   PresignedPut manifest = 4;
+}
+
+message SaveRequest {
+  // The first message only.
+  PlanRequest plan = 1;
+  // Offered chunks the store lacks.
+  repeated PresignedPut puts = 2;
+  // Offered chunks the store already holds.
+  repeated string held = 3;
+  // The answer to the plan's last page.
+  PresignedPut manifest = 4;
+}
+
+message SaveResponse {
+  // Chunks just cut, each waiting for a put or held; the agent holds at most 32 in memory.
+  repeated ChunkRef offers = 1;
+  // A page of the plan, as PlanPages sends it.
+  PlanResponse plan = 2;
+  // Set with the plan's last page.
+  bool planned = 3;
+  // Puts done so far; total_bytes counts the puts answered so far, and the final message is finished.
+  TransferProgress progress = 4;
 }
 
 message PresignedGet {
