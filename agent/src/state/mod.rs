@@ -11,7 +11,7 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use fastcdc::v2020::FastCDC;
 use futures_util::stream::{self, FuturesUnordered};
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,7 +22,8 @@ use crate::toolhost::rpc::{self, Call, FileReader, FileWriter};
 use crate::toolhost::state::{Entry, Excludes, Kind, Listed, Root, SQLITE_MAGIC};
 use crate::{Preempt, new_id, pb};
 use crypto::Keys;
-use manifest::{Blob, FileRecord, Manifest};
+use manifest::{Blob, FileRecord, Manifest, Packed};
+use sha2::{Digest, Sha256};
 
 pub const TRANSFERS: usize = 32;
 
@@ -30,6 +31,11 @@ const CHUNK_MIN: u32 = 256 << 10;
 const CHUNK_AVG: u32 = 1 << 20;
 const CHUNK_MAX: u32 = 4 << 20;
 const MANIFEST_LIMIT: u64 = 256 << 20;
+// a file below the chunker's minimum would be one chunk, and one GET, of its own
+const PACK_BELOW: u64 = CHUNK_MIN as u64;
+const PACK_AVG: u64 = 1 << 20;
+// keeps a pack of tiny files to a few hundred, the files one changed file makes a plan read again
+const PACK_FILE_COST: u64 = 4 << 10;
 // restore memory: RESTORE_WRITES × (RESTORE_AHEAD + 1) plain chunks plus TRANSFERS × 3 in-flight bodies, each ≤ CHUNK_MAX (1152 MiB)
 const RESTORE_WRITES: usize = 64;
 const RESTORE_AHEAD: usize = 2;
@@ -361,7 +367,7 @@ impl StateEngine {
         let plain = keys.open(&get.chunk_id, &sealed, MANIFEST_LIMIT)?;
         let manifest: Manifest =
             serde_json::from_slice(&plain).map_err(|e| format!("decode manifest: {e}"))?;
-        if manifest.version != manifest::VERSION {
+        if !(1..=manifest::VERSION).contains(&manifest.version) {
             return Err(StateError::Invalid(format!(
                 "manifest version {} is not supported",
                 manifest.version
@@ -572,23 +578,30 @@ impl StateEngine {
         gets: &Semaphore,
         filled: &Mutex<Filled>,
     ) -> Result<(), String> {
-        let mut entry = match &dest {
-            Dest::Staged(_, e) => Some(*e),
-            Dest::Local(_) => None,
-        };
-        let mut sink = match dest {
-            Dest::Staged(path, e) => {
-                Sink::Remote(self.toolhost.write_file(&path, e.mode, e.mtime_ms).await?)
-            }
-            Dest::Local(path) => Sink::Local(
-                tokio::fs::File::create(&path)
-                    .await
-                    .map_err(|e| format!("create {}: {e}", path.display()))?,
-            ),
-        };
         let mut data = stream::iter(parts)
             .map(|p| self.part(keys, p, cache, gets, filled))
             .buffered(RESTORE_AHEAD);
+        let (mut entry, mut sink) = match dest {
+            Dest::Staged(path, e) => (
+                Some(e),
+                Sink::Remote(self.toolhost.write_file(&path, e.mode, e.mtime_ms).await?),
+            ),
+            Dest::Local(path) => (
+                None,
+                Sink::Local(
+                    tokio::fs::File::create(&path)
+                        .await
+                        .map_err(|e| format!("create {}: {e}", path.display()))?,
+                ),
+            ),
+            Dest::Packed(members) => {
+                let mut pack = Vec::new();
+                while let Some(d) = data.next().await {
+                    pack.extend_from_slice(&d?);
+                }
+                return self.write_members(&pack, members, filled).await;
+            }
+        };
         while let Some(d) = data.next().await {
             let d = d?;
             if let Some(e) = entry.take()
@@ -603,6 +616,35 @@ impl StateEngine {
             sink.send(&d).await?;
         }
         sink.finish().await
+    }
+
+    async fn write_members(
+        &self,
+        pack: &[u8],
+        members: Vec<Member<'_>>,
+        filled: &Mutex<Filled>,
+    ) -> Result<(), String> {
+        for m in members {
+            let bytes = usize::try_from(m.packed.offset)
+                .ok()
+                .zip(usize::try_from(m.packed.len).ok())
+                .and_then(|(at, len)| pack.get(at..at.checked_add(len)?))
+                .ok_or_else(|| format!("{} lies outside its pack", m.path.display()))?;
+            if bytes.starts_with(SQLITE_MAGIC) {
+                filled
+                    .lock()
+                    .await
+                    .sqlite
+                    .insert(format!("{}/{}", m.entry.root, m.entry.path));
+            }
+            let mut w = self
+                .toolhost
+                .write_file(&m.path, m.entry.mode, m.entry.mtime_ms)
+                .await?;
+            w.send(bytes).await?;
+            w.finish().await?;
+        }
+        Ok(())
     }
 
     async fn part(
@@ -744,15 +786,17 @@ impl StateEngine {
             let ctime_ns = entry.ctime_ns.take();
             let step = match roots.get(entry.root.as_str()) {
                 Some(root) if entry.kind == Kind::File => match last.files.remove(&key) {
-                    Some(r) if r.matches(&entry, ctime_ns) => Step::Reuse(r),
+                    Some(r) if !packable(&entry) && r.matches(&entry, ctime_ns) => Step::Reuse(r),
                     prev => {
-                        if let Some(r) = prev {
-                            before.insert(
-                                key.clone(),
-                                r.chunks.into_iter().map(|(id, _)| id).collect(),
-                            );
+                        if let Some(r) = &prev {
+                            before.insert(key.clone(), r.content());
                         }
-                        Step::Read(root.join(&entry.path))
+                        let path = root.join(&entry.path);
+                        if packable(&entry) {
+                            Step::Pack(path, prev)
+                        } else {
+                            Step::Read(path)
+                        }
                     }
                 },
                 _ => Step::Keep,
@@ -761,42 +805,38 @@ impl StateEngine {
         };
         let chunker = &chunker;
         for pass in [rest, sidecars] {
-            let pass: Vec<Entry> = pass
-                .into_iter()
-                .filter(|e| {
-                    !SQLITE_SIDECARS.iter().any(|s| {
-                        e.path
-                            .strip_suffix(s)
-                            .is_some_and(|base| backed_up.contains(&format!("{}/{base}", e.root)))
-                    })
+            let pass = pass.into_iter().filter(|e| {
+                !SQLITE_SIDECARS.iter().any(|s| {
+                    e.path
+                        .strip_suffix(s)
+                        .is_some_and(|base| backed_up.contains(&format!("{}/{base}", e.root)))
                 })
-                .collect();
-            let mut steps = stream::iter(pass)
-                .map(&mut prepare)
-                .map(|(entry, key, ctime_ns, step)| async move {
-                    let step = match step {
-                        Step::Read(path) => {
-                            Step::Chunked(chunker.remote(&self.toolhost, &path).await?)
-                        }
-                        other => other,
-                    };
-                    Ok::<_, String>((entry, key, ctime_ns, step))
-                })
-                .buffered(PLAN_READS);
+            });
+            let mut steps = stream::iter(units(pass.map(&mut prepare)))
+                .map(|unit| self.read_unit(chunker, unit))
+                .buffered(PLAN_READS)
+                .map_ok(|prepared| stream::iter(prepared.into_iter().map(Ok::<_, String>)))
+                .try_flatten();
             while let Some(done) = steps.next().await {
                 let (entry, key, ctime_ns, step) = done?;
                 match step {
                     Step::Keep => files.push(FileRecord {
                         entry,
                         chunks: Vec::new(),
+                        packed: None,
                     }),
                     Step::Reuse(r) => {
                         chunker.record(&r.chunks);
                         let chunks = r.chunks.iter().map(|(id, _)| id.clone()).collect();
+                        let packed = r.packed.clone();
                         reuse.insert(key, r);
-                        files.push(FileRecord { entry, chunks });
+                        files.push(FileRecord {
+                            entry,
+                            chunks,
+                            packed,
+                        });
                     }
-                    Step::Chunked(Some((chunks, backup))) => {
+                    Step::Chunked(Some((chunks, packed, backup))) => {
                         if backup {
                             backed_up.insert(key.clone());
                         }
@@ -807,19 +847,25 @@ impl StateEngine {
                             ctime_ns: settled.unwrap_or_default(),
                             chunks: chunker.sized(&chunks),
                             compare_only: backup || settled.is_none(),
+                            packed: packed.clone(),
+                        };
+                        let record = FileRecord {
+                            entry,
+                            chunks,
+                            packed,
                         };
                         reread.push((key.clone(), files.len()));
                         reuse.insert(key, r);
-                        files.push(FileRecord { entry, chunks });
+                        files.push(record);
                     }
                     Step::Chunked(None) => skipped.push(key),
-                    Step::Read(_) => {}
+                    Step::Read(_) | Step::Pack(..) => {}
                 }
             }
         }
         let changed = reread
             .iter()
-            .filter(|(key, i)| before.get(key) != Some(&files[*i].chunks))
+            .filter(|(key, i)| before.get(key).map(Vec::as_slice) != Some(files[*i].content()))
             .count()
             + last.files.len();
         let db_copy = self
@@ -898,6 +944,60 @@ impl StateEngine {
         serde_json::from_slice(&walked).map_err(|e| format!("decode walk: {e}"))
     }
 
+    async fn read_unit(&self, chunker: &Chunker<'_>, unit: Unit) -> Result<Vec<Prepared>, String> {
+        let files = match unit {
+            Unit::Pack(files) => files,
+            Unit::One(prepared) => {
+                let (entry, key, ctime_ns, step) = *prepared;
+                let step = match step {
+                    Step::Read(path) => Step::Chunked(
+                        chunker
+                            .remote(&self.toolhost, &path)
+                            .await?
+                            .map(|(chunks, backup)| (chunks, None, backup)),
+                    ),
+                    step => step,
+                };
+                return Ok(vec![(entry, key, ctime_ns, step)]);
+            }
+        };
+        match reused(&files) {
+            Some(prev) => Ok(files
+                .into_iter()
+                .zip(prev)
+                .map(|(f, r)| (f.entry, f.key, f.ctime_ns, Step::Reuse(r)))
+                .collect()),
+            None => self.pack(chunker, files).await,
+        }
+    }
+
+    async fn pack(
+        &self,
+        chunker: &Chunker<'_>,
+        files: Vec<Packable>,
+    ) -> Result<Vec<Prepared>, String> {
+        let mut out = Vec::with_capacity(files.len());
+        let mut pack = OpenPack::default();
+        for f in files {
+            let step = match read_small(&self.toolhost, &f.path).await? {
+                Small::Read(data, backup) => {
+                    chunker
+                        .add_to_pack(&mut pack, f, &data, backup, &mut out)
+                        .await?;
+                    continue;
+                }
+                Small::Large => {
+                    let read = chunker.remote(&self.toolhost, &f.path).await?;
+                    Step::Chunked(read.map(|(chunks, backup)| (chunks, None, backup)))
+                }
+                Small::Unreadable => Step::Chunked(None),
+            };
+            out.push((f.entry, f.key, f.ctime_ns, step));
+        }
+        chunker.close_pack(&mut pack, &mut out).await?;
+        Ok(out)
+    }
+
     async fn seed_known(&self, manifest: &Manifest, filled: &Filled) -> Result<(), String> {
         let restored: HashMap<String, &FileRecord> = manifest
             .files
@@ -926,6 +1026,7 @@ impl StateEngine {
                     ctime_ns,
                     chunks,
                     compare_only,
+                    packed: r.packed.clone(),
                 },
             );
         }
@@ -1091,7 +1192,7 @@ struct Known {
 }
 
 /// A file's stamp at the last upload and its chunks with their sizes.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Reuse {
     size: u64,
     mtime_ms: i64,
@@ -1099,6 +1200,8 @@ struct Reuse {
     chunks: Vec<(String, u64)>,
     /// Read through an SQLite backup or changed within `REUSE_AGE_MS` of the walk: compared for `changed_files`, never reused.
     compare_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packed: Option<Packed>,
 }
 
 impl Reuse {
@@ -1108,6 +1211,13 @@ impl Reuse {
             && self.size == entry.size
             && self.mtime_ms == entry.mtime_ms
             && ctime_ns == Some(self.ctime_ns)
+    }
+
+    fn content(&self) -> Vec<String> {
+        match &self.packed {
+            Some(p) => vec![p.id.clone()],
+            None => self.chunks.iter().map(|(id, _)| id.clone()).collect(),
+        }
     }
 }
 
@@ -1122,10 +1232,17 @@ struct Target<'a> {
     chunks: &'a [String],
 }
 
-/// Where a restored file goes: a staged path written as `user`, or a local file.
+/// Where restored bytes go: a staged path written as `user`, a local file, or the staged files of one pack.
 enum Dest<'a> {
     Staged(PathBuf, &'a Entry),
     Local(PathBuf),
+    Packed(Vec<Member<'a>>),
+}
+
+struct Member<'a> {
+    path: PathBuf,
+    entry: &'a Entry,
+    packed: &'a Packed,
 }
 
 /// One chunk of a target and the url it comes from; a shared chunk is fetched once.
@@ -1167,7 +1284,30 @@ enum Step {
     Keep,
     Reuse(Reuse),
     Read(PathBuf),
-    Chunked(Option<(Vec<String>, bool)>),
+    Chunked(Option<(Vec<String>, Option<Packed>, bool)>),
+    Pack(PathBuf, Option<Reuse>),
+}
+
+type Prepared = (Entry, String, Option<i64>, Step);
+
+/// What a plan reads at once: one entry, or the small files of one pack.
+enum Unit {
+    One(Box<Prepared>),
+    Pack(Vec<Packable>),
+}
+
+#[derive(Default)]
+struct OpenPack {
+    bytes: Vec<u8>,
+    files: Vec<(Packable, Packed, bool)>,
+}
+
+struct Packable {
+    entry: Entry,
+    key: String,
+    ctime_ns: Option<i64>,
+    path: PathBuf,
+    prev: Option<Reuse>,
 }
 
 /// Splits byte streams into content-defined chunks and spools the ones the store lacks.
@@ -1193,7 +1333,7 @@ impl Chunker<'_> {
             }
             let chunks = self.feed(Source::Remote(&mut reader)).await?;
             let after = reader.finish().await?;
-            if before.backup || (before.size == after.size && before.mtime_ms == after.mtime_ms) {
+            if steady(&before, &after) {
                 return Ok(Some((chunks, before.backup)));
             }
         }
@@ -1248,6 +1388,41 @@ impl Chunker<'_> {
     /// Records the sizes of chunks a reused file brings.
     fn record(&self, chunks: &[(String, u64)]) {
         crate::lock(&self.sizes).extend(chunks.iter().cloned());
+    }
+
+    async fn add_to_pack(
+        &self,
+        pack: &mut OpenPack,
+        f: Packable,
+        data: &[u8],
+        backup: bool,
+        out: &mut Vec<Prepared>,
+    ) -> Result<(), String> {
+        if pack.bytes.len() + data.len() > CHUNK_MAX as usize {
+            self.close_pack(pack, out).await?;
+        }
+        let packed = Packed {
+            offset: pack.bytes.len() as u64,
+            len: data.len() as u64,
+            id: self.keys.id(data)?,
+        };
+        pack.bytes.extend_from_slice(data);
+        pack.files.push((f, packed, backup));
+        Ok(())
+    }
+
+    async fn close_pack(&self, pack: &mut OpenPack, out: &mut Vec<Prepared>) -> Result<(), String> {
+        if pack.files.is_empty() {
+            return Ok(());
+        }
+        let id = self
+            .emit(Bytes::from(std::mem::take(&mut pack.bytes)))
+            .await?;
+        for (f, packed, backup) in pack.files.drain(..) {
+            let step = Step::Chunked(Some((vec![id.clone()], Some(packed), backup)));
+            out.push((f.entry, f.key, f.ctime_ns, step));
+        }
+        Ok(())
     }
 
     fn sized<'s>(&self, ids: impl IntoIterator<Item = &'s String>) -> Vec<(String, u64)> {
@@ -1380,19 +1555,37 @@ fn stage<'a>(
     let mut links = Vec::new();
     let mut modes = Vec::new();
     for (path, r) in records {
-        match r.entry.kind {
-            Kind::Dir => {
+        match (r.entry.kind, &r.packed) {
+            (Kind::Dir, _) => {
                 dirs.push(json!({"path": path, "mode": r.entry.mode | 0o700}));
                 modes.push(json!({"path": path, "mode": r.entry.mode}));
             }
-            Kind::Symlink => links.push(json!({
+            (Kind::Symlink, _) => links.push(json!({
                 "path": path,
                 "target": r.entry.target.as_deref().unwrap_or_default(),
             })),
-            Kind::File => targets.push(Target {
+            (Kind::File, None) => targets.push(Target {
                 dest: Dest::Staged(path, &r.entry),
                 chunks: &r.chunks,
             }),
+            (Kind::File, Some(packed)) => {
+                let member = Member {
+                    path,
+                    entry: &r.entry,
+                    packed,
+                };
+                // a plan writes a pack's files next to each other; apart, they only cost a cached fetch
+                match targets.last_mut() {
+                    Some(Target {
+                        dest: Dest::Packed(members),
+                        chunks,
+                    }) if *chunks == r.chunks.as_slice() => members.push(member),
+                    _ => targets.push(Target {
+                        dest: Dest::Packed(vec![member]),
+                        chunks: &r.chunks,
+                    }),
+                }
+            }
         }
     }
     let mut first = json!({"dirs": null, "symlinks": []});
@@ -1531,6 +1724,106 @@ fn referenced(m: &Manifest) -> Vec<String> {
         .collect()
 }
 
+fn packable(entry: &Entry) -> bool {
+    entry.size > 0 && entry.size < PACK_BELOW
+}
+
+/// Cuts a pack after a file by its path's hash, weighted by its size, so an edit or a new file moves no other pack's cuts.
+fn units(prepared: impl Iterator<Item = Prepared>) -> Vec<Unit> {
+    let mut out = Vec::new();
+    let mut pack: Vec<Packable> = Vec::new();
+    let mut bytes = 0;
+    for (entry, key, ctime_ns, step) in prepared {
+        let Step::Pack(path, prev) = step else {
+            out.push(Unit::One(Box::new((entry, key, ctime_ns, step))));
+            continue;
+        };
+        if bytes + entry.size > u64::from(CHUNK_MAX) {
+            out.push(Unit::Pack(std::mem::take(&mut pack)));
+            bytes = 0;
+        }
+        bytes += entry.size;
+        let cut = cuts_after(&key, entry.size);
+        pack.push(Packable {
+            entry,
+            key,
+            ctime_ns,
+            path,
+            prev,
+        });
+        if cut {
+            out.push(Unit::Pack(std::mem::take(&mut pack)));
+            bytes = 0;
+        }
+    }
+    if !pack.is_empty() {
+        out.push(Unit::Pack(pack));
+    }
+    out
+}
+
+fn cuts_after(key: &str, size: u64) -> bool {
+    let hash = Sha256::digest(key.as_bytes());
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&hash[..8]);
+    u64::from_le_bytes(head) % PACK_AVG < size + PACK_FILE_COST
+}
+
+/// The files' last records when every file is unchanged and together they are exactly one earlier pack.
+fn reused(files: &[Packable]) -> Option<Vec<Reuse>> {
+    let mut pack: Option<&(String, u64)> = None;
+    let mut offset = 0;
+    for f in files {
+        let r = f
+            .prev
+            .as_ref()
+            .filter(|r| r.matches(&f.entry, f.ctime_ns))?;
+        let (Some(packed), [chunk]) = (&r.packed, r.chunks.as_slice()) else {
+            return None;
+        };
+        if packed.offset != offset || pack.is_some_and(|p| p != chunk) {
+            return None;
+        }
+        pack = Some(chunk);
+        offset += packed.len;
+    }
+    pack.filter(|(_, size)| *size == offset)?;
+    files.iter().map(|f| f.prev.clone()).collect()
+}
+
+enum Small {
+    Read(Vec<u8>, bool),
+    Large,
+    Unreadable,
+}
+
+/// Reads a small file whole, as `Chunker::remote` reads any file; a file grown past the pack limit is left to the chunker.
+async fn read_small(toolhost: &rpc::Client, path: &Path) -> Result<Small, String> {
+    for _ in 0..2 {
+        let (before, mut reader) = toolhost.read_file(path, true).await?;
+        if let Some(e) = before.error {
+            eprintln!("state: skip {}: {e}", path.display());
+            return Ok(Small::Unreadable);
+        }
+        if before.size >= PACK_BELOW {
+            return Ok(Small::Large);
+        }
+        let mut data = Vec::with_capacity(before.size as usize);
+        while let Some(block) = reader.next().await? {
+            data.extend_from_slice(&block);
+        }
+        let after = reader.finish().await?;
+        if steady(&before, &after) {
+            return Ok(Small::Read(data, before.backup));
+        }
+    }
+    Ok(Small::Unreadable)
+}
+
+fn steady(before: &rpc::Stamp, after: &rpc::Stamp) -> bool {
+    before.backup || (before.size == after.size && before.mtime_ms == after.mtime_ms)
+}
+
 fn store_client(connect: Duration, read: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(connect)
@@ -1608,6 +1901,161 @@ fn causes(e: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn small_file(path: &str, size: u64) -> Prepared {
+        let entry = Entry {
+            root: WORKSPACE_ROOT.to_owned(),
+            path: path.to_owned(),
+            kind: Kind::File,
+            mode: 0o644,
+            mtime_ms: 0,
+            size,
+            target: None,
+            ctime_ns: None,
+        };
+        (
+            entry,
+            format!("workspace/{path}"),
+            None,
+            Step::Pack(PathBuf::from(path), None),
+        )
+    }
+
+    fn pack_keys(files: Vec<Prepared>) -> Vec<Vec<String>> {
+        units(files.into_iter())
+            .into_iter()
+            .filter_map(|u| match u {
+                Unit::Pack(p) => Some(p.into_iter().map(|f| f.key).collect()),
+                Unit::One(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_new_small_file_moves_no_cut_outside_its_own_pack() {
+        let files =
+            || (0..3000u64).map(|i| small_file(&format!("f{i:05}"), 1 + i * 7919 % 200_000));
+        let before = pack_keys(files().collect());
+        assert!(before.len() > 100, "{} packs", before.len());
+        let mut grown: Vec<Prepared> = files().collect();
+        grown.insert(1500, small_file("f01499a", 5_000));
+        let after = pack_keys(grown);
+        let moved: Vec<&Vec<String>> = after.iter().filter(|p| !before.contains(p)).collect();
+        assert!(
+            moved.len() <= 2
+                && moved
+                    .iter()
+                    .any(|p| p.contains(&"workspace/f01499a".to_owned())),
+            "{moved:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pack_leaves_out_a_file_it_cannot_read_and_chunks_one_grown_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = crate::testing::endpoint(dir.path(), "toolhost.sock");
+        let mut listener = crate::toolhost::bind(&socket, "").unwrap();
+        tokio::spawn(async move {
+            loop {
+                let mut s = crate::toolhost::accept(&mut listener).await.unwrap();
+                tokio::spawn(async move {
+                    let call: Call = rpc::read_frame(&mut s).await.unwrap();
+                    let path = call.args["path"].as_str().unwrap().to_owned();
+                    let stamp = |size| rpc::Stamp {
+                        size,
+                        ..rpc::Stamp::default()
+                    };
+                    let (data, after) = match path.as_str() {
+                        "/w/gone" => {
+                            let gone = rpc::Stamp {
+                                error: Some("open: gone".to_owned()),
+                                ..rpc::Stamp::default()
+                            };
+                            let _ = rpc::write_frame(&mut s, &gone).await;
+                            return;
+                        }
+                        "/w/grown" => (vec![7u8; PACK_BELOW as usize], PACK_BELOW),
+                        "/w/busy" => (b"busy".to_vec(), 5),
+                        p => (p.as_bytes().to_vec(), p.len() as u64),
+                    };
+                    let _ = rpc::write_frame(&mut s, &stamp(data.len() as u64)).await;
+                    let _ = rpc::write_data(&mut s, &data).await;
+                    let _ = rpc::write_data(&mut s, &[]).await;
+                    let _ = rpc::write_frame(&mut s, &stamp(after)).await;
+                });
+            }
+        });
+        let engine = test_engine(dir.path(), socket).await;
+        let known = HashSet::new();
+        let chunker = Chunker {
+            keys: Arc::new(Keys::derive(&[7u8; 32]).unwrap()),
+            spool: dir.path(),
+            known: &known,
+            sizes: std::sync::Mutex::new(HashMap::new()),
+        };
+        let files = ["/w/a", "/w/gone", "/w/grown", "/w/busy", "/w/b"]
+            .into_iter()
+            .map(|p| {
+                let (entry, key, ctime_ns, step) = small_file(p, 4);
+                let Step::Pack(_, prev) = step else {
+                    unreachable!()
+                };
+                Packable {
+                    entry,
+                    key,
+                    ctime_ns,
+                    path: PathBuf::from(p),
+                    prev,
+                }
+            })
+            .collect();
+        let steps: HashMap<String, Step> = engine
+            .pack(&chunker, files)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(entry, _, _, step)| (entry.path, step))
+            .collect();
+        let read = |p: &str| match &steps[p] {
+            Step::Chunked(read) => read.clone(),
+            _ => panic!("{p} was not read"),
+        };
+        assert!(read("/w/gone").is_none());
+        assert!(read("/w/busy").is_none(), "changed during both reads");
+        let (grown, packed, _) = read("/w/grown").unwrap();
+        assert!(packed.is_none());
+        let bytes: u64 = chunker.sized(&grown).iter().map(|(_, n)| n).sum();
+        assert_eq!(bytes, PACK_BELOW);
+        let (a, a_packed, _) = read("/w/a").unwrap();
+        let (b, b_packed, _) = read("/w/b").unwrap();
+        assert_eq!((a.len(), a), (1, b));
+        let id = |data: &[u8]| chunker.keys.id(data).unwrap();
+        assert_eq!(
+            (a_packed, b_packed),
+            (
+                Some(Packed {
+                    offset: 0,
+                    len: 4,
+                    id: id(b"/w/a")
+                }),
+                Some(Packed {
+                    offset: 4,
+                    len: 4,
+                    id: id(b"/w/b")
+                })
+            )
+        );
+    }
+
+    #[test]
+    fn a_pack_never_holds_more_than_a_chunk() {
+        let files = (0..2000u64).map(|i| small_file(&format!("f{i:05}"), PACK_BELOW - 1 - i));
+        for p in units(files) {
+            let Unit::Pack(p) = p else { continue };
+            let bytes: u64 = p.iter().map(|f| f.entry.size).sum();
+            assert!(bytes <= u64::from(CHUNK_MAX), "{bytes}");
+        }
+    }
 
     #[tokio::test]
     async fn a_cancelled_plan_resumes_chrome_before_the_next_plan_even_after_failure() {

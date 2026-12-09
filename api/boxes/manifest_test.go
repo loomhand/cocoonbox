@@ -51,7 +51,7 @@ func TestTheContractFixtureOpensSplitsAndSealsLikeTheAgent(t *testing.T) {
 	}
 	plain := []byte(f.Manifest.Plain)
 	var m manifest
-	if err := json.Unmarshal(plain, &m); err != nil || m.Version != manifestVersion || len(m.Files) != 3 {
+	if err := json.Unmarshal(plain, &m); err != nil || m.Version != 1 || len(m.Files) != 3 {
 		t.Fatalf("manifest = %+v, %v", m, err)
 	}
 	if got := m.Files[2]; got.fullPath() != "/workspace/notes.txt" || got.Kind != kindFile || !slices.Equal(got.Chunks, []string{f.Chunk.ID}) {

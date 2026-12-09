@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	manifestVersion = 1
+	// the newest the api reads; 2 added packed files, whose shared chunk a path selects like any other
+	manifestVersion = 2
 	nonceSize       = 12
 
 	kindFile    = "file"
@@ -108,7 +109,7 @@ func (l *stateLayer) openManifest(ctx context.Context, p statePath, key keyring.
 	if err := json.Unmarshal(plain, &m); err != nil {
 		return nil, fmt.Errorf("decode manifest %s: %w", id, err)
 	}
-	if m.Version != manifestVersion {
+	if m.Version < 1 || m.Version > manifestVersion {
 		return nil, fmt.Errorf("manifest %s has version %d", id, m.Version)
 	}
 	return &m, nil
