@@ -15,6 +15,7 @@ use futures_util::stream::{self, FuturesUnordered};
 use futures_util::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{
     Mutex, OnceCell, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, Semaphore,
@@ -27,7 +28,6 @@ use crate::toolhost::state::{Entry, Excludes, Kind, Listed, Root, SQLITE_MAGIC};
 use crate::{Preempt, new_id, pb};
 use crypto::Keys;
 use manifest::{Blob, FileRecord, Manifest, Packed};
-use sha2::{Digest, Sha256};
 
 pub const TRANSFERS: usize = 32;
 pub const PLAN_PAGE: usize = 2048;
@@ -281,6 +281,75 @@ impl StateEngine {
         saved
     }
 
+    /// Replaces the user state with the manifest's; chunk URLs arrive in pages and are fetched as they come, and the loop's writers pause for the swap.
+    pub async fn restore<S>(
+        &self,
+        mut reqs: S,
+        progress: mpsc::Sender<pb::TransferProgress>,
+    ) -> Result<(), StateError>
+    where
+        S: Stream<Item = Result<pb::RestoreRequest, String>> + Unpin,
+    {
+        let _one = self.pinned.lock().await;
+        let opened = self.open(&mut reqs).await?;
+        let cache = self.cache().await?;
+        let result = self.restore_from(opened, reqs, &cache, progress).await;
+        let _ = tokio::fs::remove_dir_all(&cache).await;
+        result
+    }
+
+    /// Copies the scope's paths of the manifest into a new folder under `~/Restored`, staged then renamed into place; nothing else is touched.
+    pub async fn restore_paths<S>(
+        &self,
+        mut reqs: S,
+        progress: mpsc::Sender<pb::TransferProgress>,
+    ) -> Result<(), StateError>
+    where
+        S: Stream<Item = Result<pb::RestoreRequest, String>> + Unpin,
+    {
+        let _one = self.pinned.lock().await;
+        let opened = self.open(&mut reqs).await?;
+        let scope = opened
+            .scope
+            .as_ref()
+            .ok_or_else(|| StateError::Invalid("missing scope".to_owned()))?;
+        let records = select(&self.roots, &opened.manifest, scope)?;
+        let home = self
+            .roots
+            .iter()
+            .find(|r| r.name == HOME_ROOT)
+            .ok_or_else(|| StateError::Invalid("no home root".to_owned()))?;
+        let restored = home.path.join(RESTORED_DIR);
+        let staging = restored.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4().simple()));
+        let mut targets = Vec::new();
+        let (first, last) = stage(
+            records.into_iter().map(|(root, r)| {
+                (
+                    staging.join(relative(api_path(root))).join(&r.entry.path),
+                    r,
+                )
+            }),
+            &staging,
+            &mut targets,
+        );
+        self.tool("state_apply", first).await?;
+        let cache = self.cache().await?;
+        let filled = self
+            .fill(&opened.keys, targets, opened.gets, reqs, &cache, progress)
+            .await;
+        let _ = tokio::fs::remove_dir_all(&cache).await;
+        let mut meter = filled?.meter;
+        self.tool("state_apply", last).await?;
+        meter.msg.target = self
+            .tool(
+                "state_place",
+                json!({"staging": staging, "dir": restored, "name": scope.target}),
+            )
+            .await?;
+        meter.finish(&opened.manifest_id).await;
+        Ok(())
+    }
+
     async fn save_offering<S>(
         &self,
         req: &pb::PlanRequest,
@@ -403,75 +472,6 @@ impl StateEngine {
                 Ok(size)
             }
         }
-    }
-
-    /// Replaces the user state with the manifest's; chunk URLs arrive in pages and are fetched as they come, and the loop's writers pause for the swap.
-    pub async fn restore<S>(
-        &self,
-        mut reqs: S,
-        progress: mpsc::Sender<pb::TransferProgress>,
-    ) -> Result<(), StateError>
-    where
-        S: Stream<Item = Result<pb::RestoreRequest, String>> + Unpin,
-    {
-        let _one = self.pinned.lock().await;
-        let opened = self.open(&mut reqs).await?;
-        let cache = self.cache().await?;
-        let result = self.restore_from(opened, reqs, &cache, progress).await;
-        let _ = tokio::fs::remove_dir_all(&cache).await;
-        result
-    }
-
-    /// Copies the scope's paths of the manifest into a new folder under `~/Restored`, staged then renamed into place; nothing else is touched.
-    pub async fn restore_paths<S>(
-        &self,
-        mut reqs: S,
-        progress: mpsc::Sender<pb::TransferProgress>,
-    ) -> Result<(), StateError>
-    where
-        S: Stream<Item = Result<pb::RestoreRequest, String>> + Unpin,
-    {
-        let _one = self.pinned.lock().await;
-        let opened = self.open(&mut reqs).await?;
-        let scope = opened
-            .scope
-            .as_ref()
-            .ok_or_else(|| StateError::Invalid("missing scope".to_owned()))?;
-        let records = select(&self.roots, &opened.manifest, scope)?;
-        let home = self
-            .roots
-            .iter()
-            .find(|r| r.name == HOME_ROOT)
-            .ok_or_else(|| StateError::Invalid("no home root".to_owned()))?;
-        let restored = home.path.join(RESTORED_DIR);
-        let staging = restored.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4().simple()));
-        let mut targets = Vec::new();
-        let (first, last) = stage(
-            records.into_iter().map(|(root, r)| {
-                (
-                    staging.join(relative(api_path(root))).join(&r.entry.path),
-                    r,
-                )
-            }),
-            &staging,
-            &mut targets,
-        );
-        self.tool("state_apply", first).await?;
-        let cache = self.cache().await?;
-        let filled = self
-            .fill(&opened.keys, targets, opened.gets, reqs, &cache, progress)
-            .await;
-        let _ = tokio::fs::remove_dir_all(&cache).await;
-        let mut meter = filled?.meter;
-        self.tool("state_apply", last).await?;
-        meter.msg.target = self
-            .tool(
-                "state_place",
-                json!({"staging": staging, "dir": restored, "name": scope.target}),
-            )
-            .await?;
-        meter.finish(&opened.manifest_id).await;
-        Ok(())
     }
 
     async fn plan_inner(&self, req: pb::PlanRequest) -> Result<pb::PlanResponse, StateError> {
@@ -1515,45 +1515,6 @@ impl ChunkOut<'_> {
     }
 }
 
-async fn write_sealed(
-    keys: Arc<Keys>,
-    path: &Path,
-    id: String,
-    chunk: Bytes,
-) -> Result<(), String> {
-    let sealed = seal_off_thread(keys, id, chunk).await?;
-    tokio::fs::write(path, sealed)
-        .await
-        .map_err(|e| format!("write {}: {e}", path.display()))
-}
-
-fn leaves_reserve(free: u64, total: u64, need: u64, db: u64) -> bool {
-    free.saturating_sub(need) >= SPILL_RESERVE.max(total / 20).saturating_add(db)
-}
-
-fn ended_early(ended: Result<(pb::PresignedPut, pb::TransferProgress), String>) -> StateError {
-    StateError::Failed(match ended {
-        Ok(_) => "the manifest came before every offer and the plan".to_owned(),
-        Err(e) => e,
-    })
-}
-
-async fn seal_off_thread(keys: Arc<Keys>, id: String, chunk: Bytes) -> Result<Vec<u8>, String> {
-    tokio::task::spawn_blocking(move || keys.seal(&id, &chunk))
-        .await
-        .map_err(|e| format!("seal task: {e}"))?
-}
-
-/// The chunks a Save cut and has not put; at most TRANSFERS are offered at once.
-struct Offers {
-    slots: Arc<Semaphore>,
-    spill: PathBuf,
-    db: AtomicU64,
-    queued: std::sync::Mutex<VecDeque<(String, PathBuf, u64)>>,
-    waiting: std::sync::Mutex<HashMap<String, Offered>>,
-    out: mpsc::Sender<pb::SaveResponse>,
-}
-
 enum Offered {
     InMemory(Bytes, OwnedSemaphorePermit),
     Spilled {
@@ -1576,6 +1537,16 @@ impl Offered {
             let _ = tokio::fs::remove_file(path).await;
         }
     }
+}
+
+/// The chunks a Save cut and has not put; at most TRANSFERS are offered at once.
+struct Offers {
+    slots: Arc<Semaphore>,
+    spill: PathBuf,
+    db: AtomicU64,
+    queued: std::sync::Mutex<VecDeque<(String, PathBuf, u64)>>,
+    waiting: std::sync::Mutex<HashMap<String, Offered>>,
+    out: mpsc::Sender<pb::SaveResponse>,
 }
 
 impl Offers {
@@ -1871,6 +1842,44 @@ enum Failure {
     Final(String),
 }
 
+enum Small {
+    Read(Vec<u8>, bool),
+    Large,
+    Unreadable,
+}
+
+pub fn plan_pages(mut plan: pb::PlanResponse) -> Vec<pb::PlanResponse> {
+    let mut chunks = std::mem::take(&mut plan.chunks).into_iter();
+    plan.chunks = chunks.by_ref().take(PLAN_PAGE).collect();
+    let mut pages = vec![plan];
+    loop {
+        let page: Vec<pb::ChunkRef> = chunks.by_ref().take(PLAN_PAGE).collect();
+        if page.is_empty() {
+            return pages;
+        }
+        pages.push(pb::PlanResponse {
+            chunks: page,
+            ..pb::PlanResponse::default()
+        });
+    }
+}
+
+/// The contract layout: the desktop user's home and the workspace.
+pub fn default_roots(home: &Path, workspace: &Path) -> Vec<Root> {
+    vec![
+        Root {
+            name: HOME_ROOT.to_owned(),
+            path: home.to_owned(),
+            excluded: HOME_EXCLUDED.map(str::to_owned).into(),
+        },
+        Root {
+            name: WORKSPACE_ROOT.to_owned(),
+            path: workspace.to_owned(),
+            excluded: Vec::new(),
+        },
+    ]
+}
+
 async fn first_plan<S>(reqs: &mut S) -> Result<pb::PlanRequest, StateError>
 where
     S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
@@ -1922,36 +1931,33 @@ async fn send_plan(
     Ok(())
 }
 
-pub fn plan_pages(mut plan: pb::PlanResponse) -> Vec<pb::PlanResponse> {
-    let mut chunks = std::mem::take(&mut plan.chunks).into_iter();
-    plan.chunks = chunks.by_ref().take(PLAN_PAGE).collect();
-    let mut pages = vec![plan];
-    loop {
-        let page: Vec<pb::ChunkRef> = chunks.by_ref().take(PLAN_PAGE).collect();
-        if page.is_empty() {
-            return pages;
-        }
-        pages.push(pb::PlanResponse {
-            chunks: page,
-            ..pb::PlanResponse::default()
-        });
-    }
+async fn write_sealed(
+    keys: Arc<Keys>,
+    path: &Path,
+    id: String,
+    chunk: Bytes,
+) -> Result<(), String> {
+    let sealed = seal_off_thread(keys, id, chunk).await?;
+    tokio::fs::write(path, sealed)
+        .await
+        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-/// The contract layout: the desktop user's home and the workspace.
-pub fn default_roots(home: &Path, workspace: &Path) -> Vec<Root> {
-    vec![
-        Root {
-            name: HOME_ROOT.to_owned(),
-            path: home.to_owned(),
-            excluded: HOME_EXCLUDED.map(str::to_owned).into(),
-        },
-        Root {
-            name: WORKSPACE_ROOT.to_owned(),
-            path: workspace.to_owned(),
-            excluded: Vec::new(),
-        },
-    ]
+fn leaves_reserve(free: u64, total: u64, need: u64, db: u64) -> bool {
+    free.saturating_sub(need) >= SPILL_RESERVE.max(total / 20).saturating_add(db)
+}
+
+fn ended_early(ended: Result<(pb::PresignedPut, pb::TransferProgress), String>) -> StateError {
+    StateError::Failed(match ended {
+        Ok(_) => "the manifest came before every offer and the plan".to_owned(),
+        Err(e) => e,
+    })
+}
+
+async fn seal_off_thread(keys: Arc<Keys>, id: String, chunk: Bytes) -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(move || keys.seal(&id, &chunk))
+        .await
+        .map_err(|e| format!("seal task: {e}"))?
 }
 
 /// Caches, browser runtime files and restore leftovers never go into a snapshot.
@@ -2208,12 +2214,6 @@ fn reused(files: &[Packable]) -> Option<Vec<Reuse>> {
     }
     pack.filter(|(_, size)| *size == offset)?;
     files.iter().map(|f| f.prev.clone()).collect()
-}
-
-enum Small {
-    Read(Vec<u8>, bool),
-    Large,
-    Unreadable,
 }
 
 /// Reads a small file whole; a file grown past the pack limit is left to the chunker.
