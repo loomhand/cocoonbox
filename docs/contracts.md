@@ -382,7 +382,7 @@ The api serves the lifecycle of the caller's own boxes as MCP tools, so a local 
 **Results.** Every successful call returns `structuredContent` matching the tool's `outputSchema`, plus one `text` content block with the same object serialized as JSON. Enum values are the proto names, lower-cased and without the prefix: states `absent starting running hibernating hibernated failed`; phases `creating waking snapshotting saving restoring deleting done failed restoring_files`.
 
 **Errors.** A tool that runs but cannot do what was asked returns a result with `isError: true` and one `text` block, and no `structuredContent`:
-- `box_upgrade` without `confirm: true`: `Upgrading restarts running programs; files under /home/user and /workspace, logins and agent history are kept, software installed elsewhere (apt packages, /opt, /usr/local) is not. Call again with confirm: true.`
+- `box_upgrade` without `confirm: true`: `Upgrading restarts running programs; the files of the default user, `user`, under /home/user and /workspace (caches and the trash aside), logins, agent history and apt packages from Ubuntu are kept, software installed any other way is not. Call again with confirm: true.`
 - `box_upgrade` when the box already runs `latest_image`: `Already on the latest image.`
 - `box_delete` without `confirm: true`: `Deleting removes the box and stops its running programs; its last saved state is kept for 7 days, then removed. Call again with confirm: true.`
 - `box_delete` without `box`: `Name the box to delete in box.`
@@ -425,7 +425,7 @@ Tool descriptions (model-facing; the api returns these exactly):
 - `box_ensure`: "Start or wake your cocoonbox box and wait until it is running. Waking takes a few seconds; creating a new box takes longer."
 - `box_hibernate`: "Hibernate your cocoonbox box. Running programs and memory are kept and come back on the next wake."
 - `box_save`: "Save your files, logins and agent history from the box to storage now. On a desktop box the browser closes during the save."
-- `box_upgrade`: "Move your box to the latest image of its kind. Running programs restart; files under /home/user and /workspace, logins and agent history are kept, software installed elsewhere (apt packages, /opt, /usr/local) is not. Requires confirm: true."
+- `box_upgrade`: "Move your box to the latest image of its kind. Running programs restart; the files of the default user, `user`, under /home/user and /workspace (caches and the trash aside), logins, agent history and apt packages from Ubuntu are kept, software installed any other way (other apt sources, .deb files, /opt, /usr/local) is not. Requires confirm: true."
 - `box_list`: "List your cocoonbox boxes with their names, states and images."
 - `box_create`: "Create another cocoonbox box with this name and wait until it is running. Your other boxes stay as they are; only a limited number may run at once." Its `image` ("An image family, such as cbdroid for an Android phone, or an image; without it, your usual desktop.") goes to `CreateBoxRequest.image` as given; without it the box runs the user's policy image, else the default image.
 - `box_delete`: "Delete one of your cocoonbox boxes. A running box is saved first; its saved state is kept for 7 days, then removed. Requires the box and confirm: true."
