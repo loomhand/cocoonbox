@@ -663,6 +663,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn hanging_up_on_an_interactive_shell_runs_its_exit_trap_and_ends_its_jobs() {
         let dir = tempfile::tempdir().unwrap();
