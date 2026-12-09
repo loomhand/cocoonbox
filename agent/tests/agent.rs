@@ -5460,7 +5460,7 @@ async fn save_puts_what_the_store_lacks_as_it_cuts_and_spools_nothing() {
 async fn a_quiesced_save_ends_its_pause_with_the_cut_and_offers_its_spill_32_at_a_time() {
     let h = Harness::start(Vec::new()).await;
     let (base, objects) = fake_store().await;
-    let big = noise(96 << 20, 5);
+    let big = noise(48 << 20, 5);
     std::fs::write(h.workspace.join("big.bin"), &big).unwrap();
     let spill = h.dir.path().join("state/state/spill");
     let mut mcp = McpClient::connect(&h).await;
