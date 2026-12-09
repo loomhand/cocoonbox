@@ -78,8 +78,8 @@ func TestSharedGCExcludesSaveCommitsUntilTimelineAndChunkDeletesFinish(t *testin
 }
 
 func TestASaveThatReuploadsAChunkWhileTheSharedGCDeletesItCommitsNoSnapshotMissingIt(t *testing.T) {
-	for _, partial := range []bool{false, true} {
-		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
+	for _, ending := range []string{"deleted", "partial", "canceled"} {
+		t.Run(ending, func(t *testing.T) {
 			st := newVersionedStore()
 			agent := newFakeAgent(st.fakeStore)
 			saver, collector := st.layer(agent), st.layer(agent)
@@ -96,6 +96,8 @@ func TestASaveThatReuploadsAChunkWhileTheSharedGCDeletesItCommitsNoSnapshotMissi
 				}
 			}
 			agent.byBox = map[string][]string{"a": hexIDs("c1", "c3")}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			var deleting, uploaded sync.Once
 			reuploaded := make(chan struct{})
 			saved := make(chan error, 1)
@@ -110,14 +112,17 @@ func TestASaveThatReuploadsAChunkWhileTheSharedGCDeletesItCommitsNoSnapshotMissi
 							saved <- err
 						}()
 						<-reuploaded
-						if partial {
+						switch ending {
+						case "partial":
 							st.failNext(key, 1)
+						case "canceled":
+							cancel()
 						}
 					})
 				}
 			}
-			_, collected := collector.collect(t.Context(), alice, GCOptions{DeleteBatch: 1000}, time.Now().Add(40*24*time.Hour), everyBoxLive)
-			if (collected != nil) != partial {
+			_, collected := collector.collect(ctx, alice, GCOptions{DeleteBatch: 1000}, time.Now().Add(40*24*time.Hour), everyBoxLive)
+			if (collected != nil) != (ending != "deleted") {
 				t.Fatalf("collect = %v, want an error only when the delete fails", collected)
 			}
 			err := <-saved

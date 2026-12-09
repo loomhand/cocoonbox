@@ -1548,7 +1548,7 @@ func (s *fakeStore) List(_ context.Context, prefix string) ([]store.Object, erro
 	return objects, nil
 }
 
-func (s *fakeStore) Delete(_ context.Context, keys []string) error {
+func (s *fakeStore) Delete(ctx context.Context, keys []string) error {
 	for _, key := range keys {
 		s.hook("delete", key)
 	}
@@ -1564,7 +1564,7 @@ func (s *fakeStore) Delete(_ context.Context, keys []string) error {
 			return fmt.Errorf("delete %s: store unavailable", key)
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (s *fakeStore) hook(op, key string) {
@@ -1608,8 +1608,11 @@ func (s *versionedStore) GetVersion(ctx context.Context, key string) ([]byte, st
 	return data, hexID(string(data)), nil
 }
 
-func (s *versionedStore) PutIf(_ context.Context, key string, data []byte, version string) error {
+func (s *versionedStore) PutIf(ctx context.Context, key string, data []byte, version string) error {
 	s.hook("putif", key)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.objects[key]

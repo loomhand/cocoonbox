@@ -22,6 +22,8 @@ const (
 	retainDaily = 30 * 24 * time.Hour
 	// gcGrace outlasts any save, so the gc deletes no chunk, record or manifest a save still in flight wrote.
 	gcGrace = 24 * time.Hour
+
+	gcBumpTimeout = time.Minute
 )
 
 // GCOptions configures the retention and chunk collection passes.
@@ -261,7 +263,7 @@ func (l *stateLayer) compact(ctx context.Context, p statePath, next timeline, ke
 	}
 }
 
-// sweep marks the chunks of kept without a lock, then under the user lock marks the snapshots committed since outside purged boxes, writes the index without the garbage and deletes it.
+// sweep marks the chunks of kept without a lock, then under the user lock marks the snapshots committed since outside purged boxes, writes the index without the garbage, deletes the garbage and moves the index generation again, the last also after a failed or canceled delete.
 func (l *stateLayer) sweep(ctx context.Context, user string, opts GCOptions, now time.Time, kept map[string][]string, dropped map[string]map[string]bool, purged map[string]bool, r *gcReport) error {
 	p := statePath{user: user}
 	marked, seen := map[string]bool{}, map[string]map[string]bool{}
@@ -342,8 +344,10 @@ func (l *stateLayer) sweep(ctx context.Context, user string, opts GCOptions, now
 		return err
 	}
 	deleted := l.deleteKeys(ctx, slices.Sorted(maps.Keys(garbage)), opts.DeleteBatch)
-	return errors.Join(deleted, l.retry(ctx, func() error {
-		return l.updateJSON(ctx, p.index(), func(idx *chunkIndex, found bool) (bool, error) {
+	bumpCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gcBumpTimeout)
+	defer cancel()
+	return errors.Join(deleted, l.retry(bumpCtx, func() error {
+		return l.updateJSON(bumpCtx, p.index(), func(idx *chunkIndex, found bool) (bool, error) {
 			idx.Generation++
 			return found, nil
 		})
