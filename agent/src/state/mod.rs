@@ -273,10 +273,8 @@ impl StateEngine {
             .await
             .map_err(|e| format!("create {}: {e}", self.work.display()))?;
         let db = self.store.size().await?;
-        let offers = Offers::new(out.clone(), self.work.join(SPILL_DIR), db);
-        let saved = self
-            .save_offering(&req, &keys, key_id, &offers, reqs, &out)
-            .await;
+        let offers = Offers::new(out, self.work.join(SPILL_DIR), db);
+        let saved = self.save_offering(&req, &keys, key_id, &offers, reqs).await;
         let _ = tokio::fs::remove_dir_all(&offers.spill).await;
         saved
     }
@@ -357,13 +355,13 @@ impl StateEngine {
         key_id: &str,
         offers: &Offers,
         mut reqs: S,
-        out: &mpsc::Sender<pb::SaveResponse>,
     ) -> Result<(), StateError>
     where
         S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
     {
         let quiesced = is_quiesced(req);
-        let answer = self.answer(keys, offers, &mut reqs, out);
+        let out = &offers.out;
+        let answer = self.answer(keys, offers, &mut reqs);
         tokio::pin!(answer);
         let cutting = async {
             let cut = self.cut(keys, key_id, &req.parent, quiesced, ChunkOut::Offer(offers));
@@ -405,11 +403,11 @@ impl StateEngine {
         keys: &Arc<Keys>,
         offers: &Offers,
         reqs: &mut S,
-        out: &mpsc::Sender<pb::SaveResponse>,
     ) -> Result<(pb::PresignedPut, pb::TransferProgress), String>
     where
         S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
     {
+        let out = &offers.out;
         let mut puts = FuturesUnordered::new();
         let mut progress = pb::TransferProgress::default();
         let report = |progress: &mut pb::TransferProgress, bytes: u64| {
@@ -443,10 +441,10 @@ impl StateEngine {
             while let Some(done) = puts.next().await {
                 let _ = report(&mut progress, done?).await;
             }
-            if offers.unanswered() > 0 {
+            let unanswered = offers.unanswered();
+            if unanswered > 0 {
                 return Err(format!(
-                    "the manifest came with {} offered chunks unanswered",
-                    offers.unanswered()
+                    "the manifest came with {unanswered} offered chunks unanswered"
                 ));
             }
             return Ok((manifest, progress));
@@ -757,15 +755,7 @@ impl StateEngine {
                 ),
             ),
             Dest::Packed(members) => {
-                let mut pack = Vec::new();
-                while let Some(d) = data.next().await {
-                    let d = d?;
-                    if pack.is_empty() {
-                        pack = d;
-                    } else {
-                        pack.extend_from_slice(&d);
-                    }
-                }
+                let pack = data.try_concat().await?;
                 return self.write_members(&pack, members, filled).await;
             }
         };

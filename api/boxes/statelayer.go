@@ -299,9 +299,6 @@ func (l *stateLayer) stream(ctx context.Context, auth agentAuth, p statePath, ep
 	s := &streamedSave{l: l, ctx: ctx, p: p, keyID: key.GetKeyId(), consistency: consistency, progress: progress, stored: stored, indexed: indexed, put: map[string]bool{}}
 	first := &agentv1.SaveRequest{Plan: &agentv1.PlanRequest{Key: key, Consistency: consistency, Parent: parent}}
 	if err := l.agents.Save(auth(ctx), p.box, ep, first, s.answer); err != nil {
-		if errors.Is(err, dialer.ErrNoSave) {
-			return nil, err
-		}
 		return nil, fmt.Errorf("save: %w", err)
 	}
 	if s.rec == nil || s.final == nil {
@@ -332,18 +329,7 @@ func (l *stateLayer) planUpload(ctx context.Context, auth agentAuth, p statePath
 		return nil, err
 	}
 	rec.indexGeneration, rec.indexed = generation, indexed
-	var missing []chunk
-	seen := map[string]bool{}
-	for _, c := range rec.Chunks {
-		if stored[c.ID] || seen[c.ID] {
-			continue
-		}
-		seen[c.ID] = true
-		missing = append(missing, c)
-		rec.NewChunks++
-		rec.UploadedBytes += c.Size
-	}
-	if err = l.upload(ctx, auth, p, ep, rec, key, missing, progress); err != nil {
+	if err = l.upload(ctx, auth, p, ep, rec, key, newChunks(rec, stored), progress); err != nil {
 		return nil, err
 	}
 	return rec, nil
@@ -931,17 +917,10 @@ func (s *streamedSave) openIndex() error {
 
 // countNew counts the chunks this save put; one neither stored nor offered is lost from the store.
 func (s *streamedSave) countNew() error {
-	seen := map[string]bool{}
-	for _, c := range s.rec.Chunks {
-		if s.stored[c.ID] || seen[c.ID] {
-			continue
-		}
-		seen[c.ID] = true
+	for _, c := range newChunks(s.rec, s.stored) {
 		if !s.put[c.ID] {
 			return status.Errorf(codes.InvalidArgument, "the store lacks chunk %s, which the agent did not offer; plan again without a parent", c.ID)
 		}
-		s.rec.NewChunks++
-		s.rec.UploadedBytes += c.Size
 	}
 	return nil
 }
@@ -967,6 +946,21 @@ func addPlanPage(rec *snapshotRecord, page *agentv1.PlanResponse, consistency ag
 }
 
 // batches splits missing into runs of at most pageSize chunks and maxBatchBytes; nothing missing gives one empty batch for the manifest.
+func newChunks(rec *snapshotRecord, stored map[string]bool) []chunk {
+	var missing []chunk
+	seen := map[string]bool{}
+	for _, c := range rec.Chunks {
+		if stored[c.ID] || seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		missing = append(missing, c)
+		rec.NewChunks++
+		rec.UploadedBytes += c.Size
+	}
+	return missing
+}
+
 func batches(missing []chunk) [][]chunk {
 	out := [][]chunk{nil}
 	size := uint64(0)

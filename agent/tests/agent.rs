@@ -1603,20 +1603,30 @@ fn save_start(parent: &str) -> pb::SaveRequest {
     }
 }
 
+async fn open_save(
+    client: &mut cocoonbox_agent::pb::state_client::StateClient<Channel>,
+    start: pb::SaveRequest,
+) -> (
+    tokio::sync::mpsc::Sender<pb::SaveRequest>,
+    tonic::Streaming<pb::SaveResponse>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    tx.send(start).await.unwrap();
+    let stream = client
+        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .await
+        .unwrap()
+        .into_inner();
+    (tx, stream)
+}
+
 async fn save(h: &Harness, base: &str, objects: &Objects, parent: &str) -> Saved {
     let put = |id: &str| pb::PresignedPut {
         chunk_id: id.into(),
         url: format!("{base}/{id}"),
     };
     let work = h.home.parent().unwrap().join("state/state");
-    let (tx, rx) = tokio::sync::mpsc::channel(64);
-    tx.send(save_start(parent)).await.unwrap();
-    let mut stream = state_client(h)
-        .await
-        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
-        .await
-        .unwrap()
-        .into_inner();
+    let (tx, mut stream) = open_save(&mut state_client(h).await, save_start(parent)).await;
     let mut saved = Saved::default();
     let mut last = None;
     while let Some(msg) = stream.message().await.unwrap() {
@@ -5464,16 +5474,9 @@ async fn a_quiesced_save_ends_its_pause_with_the_cut_and_offers_its_spill_32_at_
     std::fs::write(h.workspace.join("big.bin"), &big).unwrap();
     let spill = h.dir.path().join("state/state/spill");
     let mut mcp = McpClient::connect(&h).await;
-    let (tx, rx) = tokio::sync::mpsc::channel(8);
     let mut start = save_start("");
     start.plan.as_mut().unwrap().consistency = pb::Consistency::Quiesced.into();
-    tx.send(start).await.unwrap();
-    let mut stream = state_client(&h)
-        .await
-        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
-        .await
-        .unwrap()
-        .into_inner();
+    let (tx, mut stream) = open_save(&mut state_client(&h).await, start).await;
     let mut waiting = Vec::new();
     while waiting.len() < 32 {
         let msg = stream.message().await.unwrap().unwrap();
@@ -5552,15 +5555,9 @@ async fn a_quiesced_save_ends_its_pause_with_the_cut_and_offers_its_spill_32_at_
 async fn a_save_that_cannot_spill_cuts_no_further_while_32_offers_wait_for_an_answer() {
     let h = Harness::start(Vec::new()).await;
     std::fs::write(h.workspace.join("big.bin"), noise(96 << 20, 5)).unwrap();
-    let (tx, rx) = tokio::sync::mpsc::channel(8);
-    tx.send(save_start("")).await.unwrap();
     let mut client = state_client(&h).await;
     block_spill(&h, &mut client).await;
-    let mut stream = client
-        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
-        .await
-        .unwrap()
-        .into_inner();
+    let (_tx, mut stream) = open_save(&mut client, save_start("")).await;
     let mut offered = 0;
     while offered < 32 {
         offered += stream.message().await.unwrap().unwrap().offers.len();
@@ -5588,15 +5585,9 @@ async fn a_save_that_fails_while_it_chunks_agent_db_leaves_no_copy_of_it() {
             .filter(|e| e.file_name().to_string_lossy().starts_with("agent-db-"))
             .count()
     };
-    let (tx, rx) = tokio::sync::mpsc::channel(8);
-    tx.send(save_start("")).await.unwrap();
     let mut client = state_client(&h).await;
     block_spill(&h, &mut client).await;
-    let mut stream = client
-        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
-        .await
-        .unwrap()
-        .into_inner();
+    let (tx, mut stream) = open_save(&mut client, save_start("")).await;
     let mut offered = 0;
     while offered < 32 {
         offered += stream.message().await.unwrap().unwrap().offers.len();
@@ -5618,14 +5609,7 @@ async fn save_refuses_a_put_for_a_chunk_it_did_not_offer() {
     let h = Harness::start(Vec::new()).await;
     let (base, _) = fake_store().await;
     std::fs::write(h.workspace.join("notes.txt"), b"first").unwrap();
-    let (tx, rx) = tokio::sync::mpsc::channel(8);
-    tx.send(save_start("")).await.unwrap();
-    let mut stream = state_client(&h)
-        .await
-        .save(authed(tokio_stream::wrappers::ReceiverStream::new(rx)))
-        .await
-        .unwrap()
-        .into_inner();
+    let (tx, mut stream) = open_save(&mut state_client(&h).await, save_start("")).await;
     let first = stream.message().await.unwrap().unwrap();
     assert!(!first.offers.is_empty(), "{first:?}");
     tx.send(pb::SaveRequest {
