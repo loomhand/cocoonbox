@@ -488,7 +488,7 @@ func (l *stateLayer) lastSaved(ctx context.Context, p statePath) int64 {
 	return h.SavedAtMs
 }
 
-// commit writes the chunk index, the record (a delta when base is set), the timeline, then the head, so a crash leaves the previous head valid and no record of a refused save.
+// commit writes the chunk index, the record (a delta when base is set), the timeline, then the head, so a crash leaves the previous head valid and an index refusal writes no record.
 func (l *stateLayer) commit(ctx context.Context, p statePath, keyID string, rec *snapshotRecord, base *snapshotRecord, h head) error {
 	if err := l.retry(ctx, func() error { return l.addToIndex(ctx, p, keyID, rec) }); err != nil {
 		return err
