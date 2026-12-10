@@ -38,14 +38,14 @@ const (
 // arrives in each request and is kept only in memory for that request.
 type StateClient interface {
 	// Plan snapshots the user state and returns the chunk ids it references.
-	// The snapshot stays pinned in the agent until Upload finishes or a newer
-	// Plan replaces it.
+	// An agent with Save answers UNIMPLEMENTED to Plan, PlanPages and Upload;
+	// the api uses them only with older agents.
 	Plan(ctx context.Context, in *PlanRequest, opts ...grpc.CallOption) (*PlanResponse, error)
 	// PlanPages is Plan with at most 2048 chunk ids per message; the first carries every other field.
 	PlanPages(ctx context.Context, in *PlanRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[PlanResponse], error)
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TransferProgress], error)
-	// Save is Plan and Upload in one call: the agent offers each chunk it cuts
+	// Save cuts and uploads in one call: the agent offers each chunk it cuts
 	// that the last upload or restore did not hold, the api answers with a put
 	// or as held, and after the plan's pages the agent writes the manifest last.
 	Save(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SaveRequest, SaveResponse], error)
@@ -164,14 +164,14 @@ type State_RestorePathsClient = grpc.BidiStreamingClient[RestoreRequest, Transfe
 // arrives in each request and is kept only in memory for that request.
 type StateServer interface {
 	// Plan snapshots the user state and returns the chunk ids it references.
-	// The snapshot stays pinned in the agent until Upload finishes or a newer
-	// Plan replaces it.
+	// An agent with Save answers UNIMPLEMENTED to Plan, PlanPages and Upload;
+	// the api uses them only with older agents.
 	Plan(context.Context, *PlanRequest) (*PlanResponse, error)
 	// PlanPages is Plan with at most 2048 chunk ids per message; the first carries every other field.
 	PlanPages(*PlanRequest, grpc.ServerStreamingServer[PlanResponse]) error
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(*UploadRequest, grpc.ServerStreamingServer[TransferProgress]) error
-	// Save is Plan and Upload in one call: the agent offers each chunk it cuts
+	// Save cuts and uploads in one call: the agent offers each chunk it cuts
 	// that the last upload or restore did not hold, the api answers with a put
 	// or as held, and after the plan's pages the agent writes the manifest last.
 	Save(grpc.BidiStreamingServer[SaveRequest, SaveResponse]) error

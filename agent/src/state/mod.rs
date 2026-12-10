@@ -576,7 +576,7 @@ impl StateEngine {
             .map(|(id, _)| (*id, Arc::default()))
             .collect();
         let filled = Mutex::new(Filled {
-            meter: Meter::new(0, uses.len(), progress),
+            meter: Meter::new(uses.len(), progress),
             sizes: HashMap::new(),
             sqlite: HashSet::new(),
         });
@@ -1655,10 +1655,9 @@ struct Meter {
 }
 
 impl Meter {
-    fn new(total_bytes: u64, total_chunks: usize, tx: mpsc::Sender<pb::TransferProgress>) -> Self {
+    fn new(total_chunks: usize, tx: mpsc::Sender<pb::TransferProgress>) -> Self {
         Self {
             msg: pb::TransferProgress {
-                total_bytes,
                 total_chunks: u32::try_from(total_chunks).unwrap_or(u32::MAX),
                 ..Default::default()
             },
@@ -2617,7 +2616,7 @@ mod tests {
             let blocker = tokio::task::spawn_blocking(move || held.recv().unwrap());
             let (tx, _progress) = mpsc::channel(8);
             let filled = Mutex::new(Filled {
-                meter: Meter::new(0, 1, tx),
+                meter: Meter::new(1, tx),
                 sizes: HashMap::new(),
                 sqlite: HashSet::new(),
             });

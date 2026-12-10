@@ -6800,6 +6800,26 @@ async fn restore_writes_files_under_a_read_only_directory_and_keeps_its_mode() {
 }
 
 #[tokio::test]
+async fn plan_plan_pages_and_upload_answer_unimplemented() {
+    let h = Harness::start(Vec::new()).await;
+    let mut client = state_client(&h).await;
+    let plan = pb::PlanRequest {
+        key: Some(state_key()),
+        ..Default::default()
+    };
+    let codes = [
+        client.plan(authed(plan.clone())).await.unwrap_err().code(),
+        client.plan_pages(authed(plan)).await.unwrap_err().code(),
+        client
+            .upload(authed(pb::UploadRequest::default()))
+            .await
+            .unwrap_err()
+            .code(),
+    ];
+    assert_eq!(codes, [tonic::Code::Unimplemented; 3]);
+}
+
+#[tokio::test]
 async fn a_hung_up_save_removes_its_spill() {
     let h = Harness::start(Vec::new()).await;
     std::fs::write(h.workspace.join("big.bin"), noise(48 << 20, 41)).unwrap();
