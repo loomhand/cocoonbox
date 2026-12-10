@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::toolhost::state::Entry;
 
-/// Manifest format version; 2 added packed files.
+/// Manifest format version.
 pub const VERSION: u32 = 2;
 
 /// One snapshot; ownership is not stored because every file belongs to `user`.
