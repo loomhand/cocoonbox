@@ -296,7 +296,7 @@ Decided 2026-10-03: offload transport is rsync/git over `cocoonbox rsh`; sshd de
   - It exits with the remote code, or 255 for its own failures.
   - Host word: rsync and git pass one first. `--box` wins and drops a first word that is `box` or names one of the user's boxes. Without `--box`, the word names the box, as `docker exec` and `kubectl exec` do as rsync shells.
   - `-t` puts the local terminal in raw mode and forwards window sizes.
-  - The first SIGINT or SIGTERM goes to the remote process group, and a second ends the CLI, which hangs up the command: `SIGHUP`, then `SIGKILL` once bash exits or 2 s pass.
+  - The first SIGINT or SIGTERM goes to the remote process group, and a second ends the CLI, which hangs up the command (above).
   - git takes it as `GIT_SSH_COMMAND="cocoonbox rsh" GIT_SSH_VARIANT=simple`.
   - The CLI waits on non-blocking descriptors, because macOS rsync (openrsync) hands its remote shell a non-blocking stdin.
 - **Not in the exec path:** quiesce and the in-flight count. Scheduled saves are live, and a quiesced save or Rebase must not wait on a long rsync. A Rebase during an rsync loses what was written after its save; the next rsync sends it again.
@@ -1605,7 +1605,7 @@ Open (deferred to the backlog):
 - **Allowlist the tools the mode-A runner forwards** (agent). The loop passes any tool name the model emits to the toolhost, so a model that guesses an internal call (`state_*`, `browser_close`, `desktop_save`) can invoke it. Since v10 the model's shell has sudo, so this adds no privilege inside the box, but the dispatcher should still forward only the tools it advertised. Found during the v10 acceptance (2026-10-01).
 - **M4.9 proactive agents** (§15): the whole build plan (9a–f) waits here, with its decisions settled in §15.12.
 - **Keychain prompt on every app rebuild.** The ad hoc signature changes with each build, so the login keychain asks again. With an Apple Developer account, sign with Developer ID, which also enables notarization, and move the token to the data protection keychain behind Touch ID (`SecAccessControl` `.userPresence`). Until then the prompt stays.
-- **Batch small chunks in state transfers** (agent state layer and api). Restore is one presigned GET per chunk through the sandboxd proxy, so time grows with the chunk count, not the bytes: a 1298-chunk restore took about 11 s against 2 s for a 519-chunk one (2026-10-01). Packs (#368) now put files below 256 KiB into shared chunks; raising the transfer concurrency remains. Measure the restore of a 1300-chunk box against those numbers.
+- **Batch small chunks in state transfers** (agent state layer and api). Restore is one presigned GET per chunk through the sandboxd proxy, so time grows with the chunk count, not the bytes: a 1298-chunk restore took about 11 s against 2 s for a 519-chunk one (2026-10-01). Both remedies are built: packs put files below 256 KiB into shared chunks (#368), and restore keeps 32 GETs in flight (5ed38254). What remains is to measure the restore of a 1300-chunk box against those numbers.
 
 ## 19. Several boxes per user
 
