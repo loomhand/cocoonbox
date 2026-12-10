@@ -24,7 +24,7 @@ use cocoonbox_agent::pb::transcript_entry::Body;
 use cocoonbox_agent::pb::{self, exec_client_frame, exec_server_frame};
 
 const USAGE: &str =
-    "usage: boxgate <identity|cred|hello|origin|fill|exec|snap|store|plan|upload|restore|mcp|turn> [args]
+    "usage: boxgate <identity|cred|hello|origin|fill|exec|snap|store|save|restore|mcp|turn> [args]
   env: BOXGATE_SEED (64 hex: the edge key), BOXGATE_SERVE (default http://127.0.0.1:17443),
        BOXGATE_TIMEOUT (seconds a command may take, default 900; store has none)
   identity [--wake W] [--box B]          print the identity file the api would write
@@ -38,8 +38,7 @@ const USAGE: &str =
   snap --out PNG --tcp ADDR [--settle MS]
                                          read one full RFB frame plus the updates of MS more, and write it as a PNG
   store --listen ADDR --dir DIR          serve PUT and GET of DIR/<name> for presigned URLs
-  plan [--quiesced] --out FILE           call State.Plan and save the response
-  upload --plan FILE --dir DIR --url URL call State.Upload for the chunks DIR lacks
+  save [--quiesced] --dir DIR --url URL  call State.Save; put the offered chunks DIR lacks and the manifest
   restore --manifest ID --dir DIR --url URL [--paths P,P --target NAME]
                                          call State.Restore, or RestorePaths with --paths
   mcp METHOD [PARAMS_JSON]               open an MCP session at serve and call METHOD; an error answer exits 1
@@ -315,37 +314,7 @@ async fn run(cmd: &str, args: &mut Args) -> Result<u8, String> {
                 json!({"width": w, "height": h, "name": name, "png": out})
             );
         }
-        "plan" => {
-            let out = PathBuf::from(args.need("--out")?);
-            let consistency = if args.has("--quiesced") {
-                pb::Consistency::Quiesced
-            } else {
-                pb::Consistency::Live
-            };
-            let mut state = StateClient::new(channel(&serve).await?);
-            let r = state
-                .plan(edge.signed(pb::PlanRequest {
-                    key: Some(edge.state_key()),
-                    consistency: consistency as i32,
-                    parent: String::new(),
-                })?)
-                .await
-                .map_err(|e| format!("plan: {e}"))?
-                .into_inner();
-            let saved = json!({
-                "snapshot_id": r.snapshot_id,
-                "chunks": r.chunks.iter().map(|c| json!({"id": c.id, "size": c.size})).collect::<Vec<_>>(),
-                "files": r.files,
-                "logical_bytes": r.logical_bytes,
-            });
-            std::fs::write(&out, saved.to_string())
-                .map_err(|e| format!("write {}: {e}", out.display()))?;
-            println!(
-                "{}",
-                json!({"snapshot_id": r.snapshot_id, "chunks": r.chunks.len(), "files": r.files, "logical_bytes": r.logical_bytes})
-            );
-        }
-        "upload" => upload(&edge, &serve, args).await?,
+        "save" => save(&edge, &serve, args).await?,
         "restore" => restore(&edge, &serve, args).await?,
         "mcp" => mcp(&edge, &serve, args).await?,
         "turn" => return turn(&edge, &serve, args).await,
@@ -641,41 +610,73 @@ async fn serve_one(conn: TcpStream, dir: &Path) -> Result<(), String> {
     conn.shutdown().await.map_err(|e| format!("close: {e}"))
 }
 
-async fn upload(edge: &Edge, serve: &str, args: &mut Args) -> Result<(), String> {
-    let plan: Value = read_json(&PathBuf::from(args.need("--plan")?))?;
+async fn save(edge: &Edge, serve: &str, args: &mut Args) -> Result<(), String> {
+    let consistency = if args.has("--quiesced") {
+        pb::Consistency::Quiesced
+    } else {
+        pb::Consistency::Live
+    };
     let dir = PathBuf::from(args.need("--dir")?);
     let url = args.need("--url")?;
-    let snapshot_id = plan["snapshot_id"].as_str().unwrap_or_default().to_owned();
-    let puts = plan["chunks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c["id"].as_str())
-        .filter(|id| !dir.join(id).exists())
-        .map(|id| pb::PresignedPut {
-            chunk_id: id.to_owned(),
-            url: format!("{url}/{id}"),
-        })
-        .collect::<Vec<_>>();
-    let sent = puts.len();
-    let mut state = StateClient::new(channel(serve).await?);
-    let mut progress = state
-        .upload(edge.signed(pb::UploadRequest {
-            manifest: Some(pb::PresignedPut {
-                url: format!("{url}/{snapshot_id}"),
-                chunk_id: snapshot_id.clone(),
-            }),
-            snapshot_id,
+    let put = |id: &str| pb::PresignedPut {
+        chunk_id: id.to_owned(),
+        url: format!("{url}/{id}"),
+    };
+    let (tx, rx) = mpsc::channel(4);
+    tx.send(pb::SaveRequest {
+        plan: Some(pb::PlanRequest {
             key: Some(edge.state_key()),
-            puts,
-        })?)
+            consistency: consistency as i32,
+            parent: String::new(),
+        }),
+        ..Default::default()
+    })
+    .await
+    .map_err(|e| format!("save: {e}"))?;
+    let mut state = StateClient::new(channel(serve).await?);
+    let mut stream = state
+        .save(edge.signed(ReceiverStream::new(rx))?)
         .await
-        .map_err(|e| format!("upload: {e}"))?
+        .map_err(|e| format!("save: {e}"))?
         .into_inner();
-    let last = drain(&mut progress).await?;
+    let (mut plan, mut puts, mut last) = (pb::PlanResponse::default(), 0, None);
+    while let Some(msg) = stream.next().await {
+        let msg = msg.map_err(|e| format!("save: {e}"))?;
+        if !msg.offers.is_empty() {
+            let mut reply = pb::SaveRequest::default();
+            for c in msg.offers {
+                if dir.join(&c.id).exists() {
+                    reply.held.push(c.id);
+                } else {
+                    puts += 1;
+                    reply.puts.push(put(&c.id));
+                }
+            }
+            tx.send(reply).await.map_err(|e| format!("save: {e}"))?;
+        }
+        if let Some(page) = msg.plan {
+            if page.snapshot_id.is_empty() {
+                plan.chunks.extend(page.chunks);
+            } else {
+                plan = page;
+            }
+        }
+        if msg.planned {
+            tx.send(pb::SaveRequest {
+                manifest: Some(put(&plan.snapshot_id)),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("save: {e}"))?;
+        }
+        if msg.progress.is_some() {
+            last = msg.progress;
+        }
+    }
+    let last = last.filter(|p| p.finished).ok_or("save ended unfinished")?;
     println!(
         "{}",
-        json!({"manifest_id": last.manifest_id, "puts": sent, "done_bytes": last.done_bytes, "finished": last.finished})
+        json!({"manifest_id": last.manifest_id, "files": plan.files, "logical_bytes": plan.logical_bytes, "chunks": plan.chunks.len(), "puts": puts, "done_bytes": last.done_bytes})
     );
     Ok(())
 }
@@ -880,10 +881,4 @@ async fn post_mcp(
     };
     let value = serde_json::from_str(&payload).map_err(|e| format!("mcp json: {e}: {payload}"))?;
     Ok((session, value))
-}
-
-fn read_json(path: &Path) -> Result<Value, String> {
-    let text =
-        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
 }

@@ -6800,18 +6800,33 @@ async fn restore_writes_files_under_a_read_only_directory_and_keeps_its_mode() {
 }
 
 #[tokio::test]
-async fn a_failed_save_leaves_no_spill() {
+async fn a_hung_up_save_removes_its_spill() {
     let h = Harness::start(Vec::new()).await;
-    std::fs::write(h.workspace.join("a.txt"), noise(10_000, 41)).unwrap();
-    let dir = h.dir.path();
-    std::fs::remove_file(dir.join("toolhost.sock")).unwrap();
-    let err = try_plan(&h, pb::Consistency::Live, "").await.unwrap_err();
-    assert!(err.message().contains("toolhost"), "{err:?}");
-    let left: Vec<_> = std::fs::read_dir(dir.join("state/state"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
+    std::fs::write(h.workspace.join("big.bin"), noise(48 << 20, 41)).unwrap();
+    let spill = h.dir.path().join("state/state/spill");
+    let start = save_start(pb::Consistency::Live, "");
+    let (tx, mut stream) = open_save(&mut state_client(&h).await, start).await;
+    let mut waiting = 0;
+    while waiting < 32 {
+        waiting += stream.message().await.unwrap().unwrap().offers.len();
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while std::fs::read_dir(&spill).map_or(0, |d| d.count()) == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the save never spilled"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop((tx, stream));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while spill.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the hung-up save left its spill"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]
