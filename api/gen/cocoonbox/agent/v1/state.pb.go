@@ -519,7 +519,8 @@ func (x *SaveRequest) GetManifest() *PresignedPut {
 
 type SaveResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Chunks just cut, each waiting for a put or held.
+	// Cut chunks the last upload or restore did not hold, each waiting for a put
+	// or held.
 	Offers []*ChunkRef `protobuf:"bytes,1,rep,name=offers,proto3" json:"offers,omitempty"`
 	// A page of the plan, as PlanPages sends it.
 	Plan *PlanResponse `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`

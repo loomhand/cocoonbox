@@ -85,7 +85,7 @@ The endpoint comes from `--endpoint`, `COCOONBOX_ENDPOINT` or `login`'s `~/Libra
 
 `scripts/test-cli.sh` runs the CLI and the bridge against MockBox, which also serves the control MCP and the browser sign-in (it allows at once; `BROWSER` names a stub that follows the consent URL).
 
-The box header shows when the box's user data (home, `/workspace`, agent history) was last saved to storage, with **Save now** (`Boxes.SaveState`; the browser in the box closes during the save). **Upgrade desktop…** is enabled only when `Box.latest_image` differs from `Box.image`; it runs `Boxes.Rebase` after a confirmation that running programs restart while files under /home/user and /workspace, logins and agent history are kept and other installed software is not. Both show their operation's steps, with a byte progress bar while saving or restoring. MockBox starts on `cbdesk:v22` with `cbdesk:v23` available and plays both operations.
+The box header shows when the box's user data (home, `/workspace`, agent history) was last saved to storage, with **Save now** (`Boxes.SaveState`; the browser in the box closes during the save). **Upgrade desktop…** is enabled only when `Box.latest_image` differs from `Box.image`; it runs `Boxes.Rebase` after a confirmation that running programs restart while files under /home/user and /workspace, logins and agent history are kept and other installed software is not (a desktop box reinstalls its apt packages from Ubuntu). Both show their operation's steps, with a byte progress bar while saving or restoring. MockBox starts on `cbdesk:v22` with `cbdesk:v23` available and plays both operations.
 
 ## Offload
 

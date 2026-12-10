@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	// 2 added packed files
 	manifestVersion = 2
 	nonceSize       = 12
 

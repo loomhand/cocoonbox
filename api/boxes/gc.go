@@ -263,7 +263,7 @@ func (l *stateLayer) compact(ctx context.Context, p statePath, next timeline, ke
 	}
 }
 
-// sweep marks the chunks of kept without a lock, then under the user lock marks the snapshots committed since outside purged boxes, writes the index without the garbage, deletes the garbage and moves the index generation again, the last also after a failed or canceled delete.
+// sweep marks the chunks of kept without a lock, then under the user lock marks the snapshots committed since outside purged boxes, writes the index without the garbage, deletes the garbage and moves the index generation again.
 func (l *stateLayer) sweep(ctx context.Context, user string, opts GCOptions, now time.Time, kept map[string][]string, dropped map[string]map[string]bool, purged map[string]bool, r *gcReport) error {
 	p := statePath{user: user}
 	marked, seen := map[string]bool{}, map[string]map[string]bool{}

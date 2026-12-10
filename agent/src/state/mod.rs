@@ -1367,7 +1367,7 @@ struct Known {
 }
 
 /// A file's stamp at the last upload and its chunks with their sizes.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Reuse {
     size: u64,
     mtime_ms: i64,
@@ -1485,7 +1485,6 @@ struct Packable {
     prev: Option<Reuse>,
 }
 
-#[derive(Clone, Copy)]
 enum ChunkOut<'a> {
     Spool(&'a Path),
     Offer(&'a Offers),
@@ -2147,7 +2146,7 @@ fn packable(entry: &Entry) -> bool {
     entry.size > 0 && entry.size < PACK_BELOW
 }
 
-/// Cuts a pack after a file by its path's hash, weighted by its size, so an edit or a new file moves no other pack's cuts.
+/// Cuts a pack after a file by its path's hash, weighted by its size, so an edit or a new file moves no cut past the next hash cut.
 fn units(prepared: impl Iterator<Item = Prepared>) -> Vec<Unit> {
     let mut out = Vec::new();
     let mut pack: Vec<Packable> = Vec::new();
