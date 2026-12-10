@@ -2358,7 +2358,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_small_file_moves_no_cut_outside_its_own_pack() {
+    fn a_new_small_file_moves_no_cut_past_the_next_hash_cut() {
         let files =
             || (0..3000u64).map(|i| small_file(&format!("f{i:05}"), 1 + i * 7919 % 200_000));
         let before = pack_keys(files().collect());

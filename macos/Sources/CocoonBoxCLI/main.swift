@@ -95,7 +95,7 @@ Without --box, the first word names the box. With --box, which wins, a first wor
 or names one of your boxes is dropped as the host. A user@ prefix and -l USER are ignored: the
 command runs as the box's desktop user, by a login bash in /workspace. -t runs it on a terminal
 when stdin is one, with this terminal's terminfo for a box that lacks it. The first SIGINT or
-SIGTERM goes to the command; a second ends rsh, which kills it. rsh wakes a box that is not
+SIGTERM goes to the command; a second ends rsh, which hangs it up. rsh wakes a box that is not
 running.
 
 offload and back exit 0 when done, 1 on a failure (nothing changed on this Mac, unless the connection
