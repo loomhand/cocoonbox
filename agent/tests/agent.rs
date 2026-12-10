@@ -6536,6 +6536,75 @@ async fn a_plan_uploads_only_the_pack_of_a_changed_small_file_and_reuses_the_res
 }
 
 #[tokio::test]
+async fn a_small_sqlite_file_leaves_its_pack_so_its_neighbours_are_reused_unread() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    small_tree(&h.workspace.join("tree"), 600, 300);
+    let db_path = "tree/d0/s0/app.db";
+    let db = rusqlite::Connection::open(h.workspace.join(db_path)).unwrap();
+    db.execute_batch("CREATE TABLE t(v); INSERT INTO t VALUES (1);")
+        .unwrap();
+    drop(db);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let mut parent = String::new();
+    let mut manifests = Vec::new();
+    for _ in 0..2 {
+        let next = plan(&h, pb::Consistency::Live, &parent).await;
+        if !parent.is_empty() {
+            assert_eq!(next.changed_files, Some(0), "{next:?}");
+        }
+        upload_missing(&h, &base, &objects, &next).await;
+        manifests.push(manifest_of(&objects, &next.snapshot_id));
+        parent = next.snapshot_id;
+    }
+    let (m1, m2) = (&manifests[0], &manifests[1]);
+    let pack_of = |m: &Value, path: &str| record_of(m, path)["chunks"][0].clone();
+    let first_pack = pack_of(m1, db_path);
+    let neighbours: Vec<String> = m1["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["packed"].is_object() && f["chunks"][0] == first_pack)
+        .map(|f| f["path"].as_str().unwrap().to_owned())
+        .filter(|p| p != db_path)
+        .collect();
+    assert!(!neighbours.is_empty(), "{db_path} was packed alone");
+    assert!(
+        record_of(m2, db_path).get("packed").is_none(),
+        "{db_path} is still packed"
+    );
+    let theirs: HashSet<String> = neighbours
+        .iter()
+        .map(|p| pack_of(m2, p).as_str().unwrap().to_owned())
+        .collect();
+    let stand_in = m2["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["packed"].is_object())
+        .map(|f| f["chunks"][0].clone())
+        .find(|id| !theirs.contains(id.as_str().unwrap()))
+        .unwrap();
+    let known = known_chunks(&h);
+    let mut forged: Value = serde_json::from_slice(&std::fs::read(&known).unwrap()).unwrap();
+    for f in m2["files"].as_array().unwrap() {
+        if f["packed"].is_object() && theirs.contains(f["chunks"][0].as_str().unwrap()) {
+            let path = f["path"].as_str().unwrap();
+            forged["files"][format!("workspace/{path}")]["chunks"][0][0] = stand_in.clone();
+        }
+    }
+    std::fs::write(&known, serde_json::to_vec(&forged).unwrap()).unwrap();
+
+    let third = plan(&h, pb::Consistency::Live, &parent).await;
+    assert_eq!(third.changed_files, Some(0), "{third:?}");
+    upload_missing(&h, &base, &objects, &third).await;
+    let m3 = manifest_of(&objects, &third.snapshot_id);
+    for path in &neighbours {
+        assert_eq!(pack_of(&m3, path), stand_in, "{path} was read again");
+    }
+}
+
+#[tokio::test]
 async fn a_version_1_snapshot_restores_and_its_next_plan_packs_the_same_bytes() {
     let h = Harness::start(Vec::new()).await;
     let (base, objects) = fake_store().await;

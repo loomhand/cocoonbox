@@ -961,7 +961,7 @@ impl StateEngine {
                             before.insert(key.clone(), r.content());
                         }
                         let path = root.join(&entry.path);
-                        if packable(&entry) {
+                        if packable(&entry) && !prev.as_ref().is_some_and(|r| r.backup) {
                             Step::Pack(path, prev)
                         } else {
                             Step::Read(path)
@@ -1016,6 +1016,7 @@ impl StateEngine {
                             ctime_ns: settled.unwrap_or_default(),
                             chunks: chunker.sized(&chunks),
                             compare_only: backup || settled.is_none(),
+                            backup,
                             packed: packed.clone(),
                         };
                         let record = FileRecord {
@@ -1182,7 +1183,7 @@ impl StateEngine {
                 .iter()
                 .map(|id| (id.clone(), filled.sizes.get(id).copied().unwrap_or(0)))
                 .collect();
-            let compare_only = !unchanged || filled.sqlite.contains(&key);
+            let backup = filled.sqlite.contains(&key);
             files.insert(
                 key,
                 Reuse {
@@ -1190,7 +1191,8 @@ impl StateEngine {
                     mtime_ms: e.mtime_ms,
                     ctime_ns,
                     chunks,
-                    compare_only,
+                    compare_only: !unchanged || backup,
+                    backup,
                     packed: r.packed.clone(),
                 },
             );
@@ -1375,6 +1377,8 @@ struct Reuse {
     chunks: Vec<(String, u64)>,
     /// Read through an SQLite backup or changed within `REUSE_AGE_MS` of the walk: compared for `changed_files`, never reused.
     compare_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    backup: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packed: Option<Packed>,
 }
