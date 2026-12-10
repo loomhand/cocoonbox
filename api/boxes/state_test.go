@@ -130,6 +130,30 @@ func TestAStreamedSaveAnswersHeldForWhatTheIndexHasAndReplansOnAKnownChunkTheSto
 	}
 }
 
+func TestASaveReadsTheIndexOnceWhetherTheAgentStreamsOrPlans(t *testing.T) {
+	reads := map[bool][]int32{}
+	for _, streams := range []bool{false, true} {
+		env := newStateEnv(t)
+		env.agent.streams = streams
+		p := statePath{user: alice, box: aliceBox}
+		var n atomic.Int32
+		env.store.before = func(op, key string) {
+			if op == "get" && key == p.index() {
+				n.Add(1)
+			}
+		}
+		for _, chunks := range [][]string{{"c1", "c2"}, {"c2", "c3"}} {
+			env.agent.chunks = hexIDs(chunks...)
+			n.Store(0)
+			env.save(t)
+			reads[streams] = append(reads[streams], n.Load())
+		}
+	}
+	if !slices.Equal(reads[false], reads[true]) {
+		t.Errorf("index reads per save = %v planned, %v streamed; want the same", reads[false], reads[true])
+	}
+}
+
 func TestSaveStateRefusals(t *testing.T) {
 	fake := newFakeMachines()
 	fake.put(machines.Machine{ID: aliceBox, Owner: alice, State: machines.StateHibernated})
