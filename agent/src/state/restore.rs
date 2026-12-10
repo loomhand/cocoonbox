@@ -1,4 +1,29 @@
-use super::*;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use futures_util::stream::{self, FuturesUnordered};
+use futures_util::{Stream, StreamExt, TryStreamExt};
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{Mutex, OnceCell, Semaphore, mpsc};
+
+use super::crypto::Keys;
+use super::http::get_retrying;
+use super::manifest::{self, FileRecord, Manifest, Packed};
+use super::{
+    CHUNK_MAX, HOME_ROOT, Known, MANIFEST_LIMIT, Reuse, STAGING_PREFIX, StateEngine, StateError,
+    TRANSFERS, WORKSPACE_ROOT, referenced,
+};
+use crate::toolhost::rpc::FileWriter;
+use crate::toolhost::state::{Entry, Kind, Root, SQLITE_MAGIC};
+use crate::{new_id, pb};
+
+// restore memory: RESTORE_WRITES × (RESTORE_AHEAD + 1) plain chunks plus TRANSFERS × 3 in-flight bodies, each ≤ CHUNK_MAX (1152 MiB)
+const RESTORE_WRITES: usize = 64;
+const RESTORE_AHEAD: usize = 2;
+const API_ROOTS: [(&str, &str); 2] = [(HOME_ROOT, "/home/user"), (WORKSPACE_ROOT, "/workspace")];
+const RESTORED_DIR: &str = "Restored";
 
 impl StateEngine {
     /// Replaces the user state with the manifest's; chunk URLs arrive in pages and are fetched as they come, and the loop's writers pause for the swap.
@@ -766,7 +791,12 @@ fn api_path(root: &Root) -> &Path {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use tokio::io::AsyncReadExt;
+
     use super::*;
+    use crate::state::default_roots;
     use crate::state::tests::test_engine;
 
     #[cfg(windows)]

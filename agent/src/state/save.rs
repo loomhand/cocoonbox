@@ -1,4 +1,39 @@
-use super::*;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use bytes::{Bytes, BytesMut};
+use fastcdc::v2020::FastCDC;
+use futures_util::stream::{self, FuturesUnordered};
+use futures_util::{Stream, StreamExt, TryStreamExt};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc};
+
+use super::crypto::Keys;
+use super::manifest::{self, Blob, FileRecord, Manifest, Packed};
+use super::{
+    CHUNK_MAX, Known, MANIFEST_LIMIT, Reuse, StateEngine, StateError, TRANSFERS, referenced,
+};
+use crate::pb;
+use crate::toolhost::rpc::{self, FileReader};
+use crate::toolhost::state::{Entry, Kind};
+
+const PLAN_PAGE: usize = 2048;
+pub(super) const SPILL_DIR: &str = "spill";
+// a spill leaves the larger of this and a twentieth of the disk free for the box's own writes, past agent.db's copy
+const SPILL_RESERVE: u64 = 1 << 30;
+const CHUNK_MIN: u32 = 256 << 10;
+const CHUNK_AVG: u32 = 1 << 20;
+// a file below the chunker's minimum would be one chunk, and one GET, of its own
+const PACK_BELOW: u64 = CHUNK_MIN as u64;
+const PACK_AVG: u64 = 1 << 20;
+// keeps a pack of tiny files to a few hundred, the files one changed file makes a plan read again
+const PACK_FILE_COST: u64 = 4 << 10;
+const PLAN_READS: usize = 4;
+const REUSE_AGE_MS: i64 = 1_000;
+const SQLITE_SIDECARS: [&str; 2] = ["-wal", "-journal"];
 
 impl StateEngine {
     pub async fn save<S>(
@@ -20,25 +55,6 @@ impl StateEngine {
         let saved = self.save_offering(&req, &keys, key_id, &offers, reqs).await;
         let _ = tokio::fs::remove_dir_all(&offers.spill).await;
         saved
-    }
-
-    pub(super) async fn walk(&self) -> Result<Vec<Entry>, String> {
-        #[cfg(unix)]
-        let listed = self
-            .roots
-            .iter()
-            .find(|r| r.name == HOME_ROOT)
-            .map(|home| Listed {
-                file: home.path.join(crate::offload::Layout::excludes_rel()),
-                root: WORKSPACE_ROOT.to_owned(),
-            });
-        #[cfg(windows)]
-        let listed: Option<Listed> = None;
-        let walked = self
-            .toolhost
-            .walk(json!({"roots": self.roots, "excludes": self.excludes, "listed": listed}))
-            .await?;
-        serde_json::from_slice(&walked).map_err(|e| format!("decode walk: {e}"))
     }
 
     async fn save_offering<S>(
@@ -944,43 +960,14 @@ fn steady(before: &rpc::Stamp, after: &rpc::Stamp) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::state::WORKSPACE_ROOT;
     use crate::state::tests::test_engine;
-
-    type Saving = (
-        mpsc::Sender<Result<pb::SaveRequest, String>>,
-        mpsc::Receiver<pb::SaveResponse>,
-        tokio::task::JoinHandle<Result<(), StateError>>,
-    );
-
-    fn small_file(path: &str, size: u64) -> Prepared {
-        let entry = Entry {
-            root: WORKSPACE_ROOT.to_owned(),
-            path: path.to_owned(),
-            kind: Kind::File,
-            mode: 0o644,
-            mtime_ms: 0,
-            size,
-            target: None,
-            ctime_ns: None,
-        };
-        (
-            entry,
-            format!("workspace/{path}"),
-            None,
-            Step::Pack(PathBuf::from(path), None),
-        )
-    }
-
-    fn pack_keys(files: Vec<Prepared>) -> Vec<Vec<String>> {
-        units(files.into_iter())
-            .into_iter()
-            .filter_map(|u| match u {
-                Unit::Pack(p) => Some(p.into_iter().map(|f| f.key).collect()),
-                Unit::One(_) => None,
-            })
-            .collect()
-    }
+    use crate::toolhost::rpc::Call;
 
     #[test]
     fn a_spill_leaves_a_gib_or_a_twentieth_of_the_disk_free_past_the_agent_db_copy() {
@@ -1271,6 +1258,41 @@ mod tests {
             .remote(&toolhost, Path::new("/home/user/a.txt"))
             .await;
         assert!(read.is_err(), "{read:?}");
+    }
+
+    type Saving = (
+        mpsc::Sender<Result<pb::SaveRequest, String>>,
+        mpsc::Receiver<pb::SaveResponse>,
+        tokio::task::JoinHandle<Result<(), StateError>>,
+    );
+
+    fn small_file(path: &str, size: u64) -> Prepared {
+        let entry = Entry {
+            root: WORKSPACE_ROOT.to_owned(),
+            path: path.to_owned(),
+            kind: Kind::File,
+            mode: 0o644,
+            mtime_ms: 0,
+            size,
+            target: None,
+            ctime_ns: None,
+        };
+        (
+            entry,
+            format!("workspace/{path}"),
+            None,
+            Step::Pack(PathBuf::from(path), None),
+        )
+    }
+
+    fn pack_keys(files: Vec<Prepared>) -> Vec<Vec<String>> {
+        units(files.into_iter())
+            .into_iter()
+            .filter_map(|u| match u {
+                Unit::Pack(p) => Some(p.into_iter().map(|f| f.key).collect()),
+                Unit::One(_) => None,
+            })
+            .collect()
     }
 
     fn start_save(engine: &Arc<StateEngine>, consistency: pb::Consistency) -> Saving {

@@ -6,65 +6,33 @@ pub mod manifest;
 mod restore;
 mod save;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Component, Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
-use fastcdc::v2020::FastCDC;
-use futures_util::stream::{self, FuturesUnordered};
-use futures_util::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{
-    Mutex, OnceCell, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, Semaphore,
-    TryAcquireError, mpsc,
-};
+use tokio::sync::{Mutex, OwnedRwLockWriteGuard, RwLock};
 
+use crate::Preempt;
 use crate::store::Store;
-use crate::toolhost::rpc::{self, Call, FileReader, FileWriter};
-use crate::toolhost::state::{Entry, Excludes, Kind, Listed, Root, SQLITE_MAGIC};
-use crate::{Preempt, new_id, pb};
-use crypto::Keys;
-use http::{get_retrying, store_client};
-use manifest::{Blob, FileRecord, Manifest, Packed};
+use crate::toolhost::rpc::{self, Call};
+use crate::toolhost::state::{Entry, Excludes, Listed, Root};
+use http::store_client;
+use manifest::{Manifest, Packed};
 
 pub const TRANSFERS: usize = 32;
-const PLAN_PAGE: usize = 2048;
-const SPILL_DIR: &str = "spill";
-// a spill leaves the larger of this and a twentieth of the disk free for the box's own writes, past agent.db's copy
-const SPILL_RESERVE: u64 = 1 << 30;
 
-const CHUNK_MIN: u32 = 256 << 10;
-const CHUNK_AVG: u32 = 1 << 20;
 const CHUNK_MAX: u32 = 4 << 20;
 const MANIFEST_LIMIT: u64 = 256 << 20;
-// a file below the chunker's minimum would be one chunk, and one GET, of its own
-const PACK_BELOW: u64 = CHUNK_MIN as u64;
-const PACK_AVG: u64 = 1 << 20;
-// keeps a pack of tiny files to a few hundred, the files one changed file makes a plan read again
-const PACK_FILE_COST: u64 = 4 << 10;
-// restore memory: RESTORE_WRITES × (RESTORE_AHEAD + 1) plain chunks plus TRANSFERS × 3 in-flight bodies, each ≤ CHUNK_MAX (1152 MiB)
-const RESTORE_WRITES: usize = 64;
-const RESTORE_AHEAD: usize = 2;
-const PLAN_READS: usize = 4;
-const ATTEMPTS: u32 = 3;
-const RETRY_BASE: Duration = Duration::from_millis(500);
 const STORE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const STORE_READ_TIMEOUT: Duration = Duration::from_secs(180);
 const PREEMPT_WAIT: Duration = Duration::from_secs(5);
-const REUSE_AGE_MS: i64 = 1_000;
 const STAGING_PREFIX: &str = ".cb-restore-";
-const SQLITE_SIDECARS: [&str; 2] = ["-wal", "-journal"];
 
 const HOME_ROOT: &str = "home";
 const WORKSPACE_ROOT: &str = "workspace";
-const API_ROOTS: [(&str, &str); 2] = [(HOME_ROOT, "/home/user"), (WORKSPACE_ROOT, "/workspace")];
-const RESTORED_DIR: &str = "Restored";
 const KNOWN_FILE: &str = "known-chunks.json";
 
 const EXCLUDED_PREFIXES: [&str; 2] = [".cache", ".local/share/Trash"];
@@ -246,6 +214,25 @@ impl StateEngine {
         }
     }
 
+    async fn walk(&self) -> Result<Vec<Entry>, String> {
+        #[cfg(unix)]
+        let listed = self
+            .roots
+            .iter()
+            .find(|r| r.name == HOME_ROOT)
+            .map(|home| Listed {
+                file: home.path.join(crate::offload::Layout::excludes_rel()),
+                root: WORKSPACE_ROOT.to_owned(),
+            });
+        #[cfg(windows)]
+        let listed: Option<Listed> = None;
+        let walked = self
+            .toolhost
+            .walk(json!({"roots": self.roots, "excludes": self.excludes, "listed": listed}))
+            .await?;
+        serde_json::from_slice(&walked).map_err(|e| format!("decode walk: {e}"))
+    }
+
     async fn load_known(&self, key_id: &str) -> Known {
         let Ok(raw) = tokio::fs::read(self.work.join(KNOWN_FILE)).await else {
             return Known::default();
@@ -360,6 +347,8 @@ fn referenced(m: &Manifest) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::mpsc;
+
     use super::*;
 
     #[tokio::test]
@@ -399,7 +388,7 @@ mod tests {
     async fn a_new_engine_clears_what_a_killed_operation_left_and_keeps_the_known_chunks() {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
-        for left in [SPILL_DIR, "restore-2"] {
+        for left in [save::SPILL_DIR, "restore-2"] {
             std::fs::create_dir_all(work.join(left)).unwrap();
             std::fs::write(work.join(left).join("chunk"), b"sealed").unwrap();
         }
