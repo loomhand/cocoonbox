@@ -1377,7 +1377,7 @@ struct Reuse {
     chunks: Vec<(String, u64)>,
     /// Read through an SQLite backup or changed within `REUSE_AGE_MS` of the walk: compared for `changed_files`, never reused.
     compare_only: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     backup: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packed: Option<Packed>,

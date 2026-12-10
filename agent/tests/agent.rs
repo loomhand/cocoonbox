@@ -6550,6 +6550,9 @@ async fn a_small_sqlite_file_leaves_its_pack_so_its_neighbours_are_reused_unread
     let mut manifests = Vec::new();
     for _ in 0..2 {
         let next = plan(&h, pb::Consistency::Live, &parent).await;
+        if !parent.is_empty() {
+            assert_eq!(next.changed_files, Some(0), "{next:?}");
+        }
         upload_missing(&h, &base, &objects, &next).await;
         manifests.push(manifest_of(&objects, &next.snapshot_id));
         parent = next.snapshot_id;
