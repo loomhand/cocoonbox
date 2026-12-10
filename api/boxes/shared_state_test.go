@@ -86,16 +86,12 @@ func TestASaveThatReuploadsAChunkWhileTheSharedGCDeletesItCommitsNoSnapshotMissi
 			saver.shared = clustertest.Open(t)
 			collector.shared = saver.shared
 			p := statePath{user: alice, box: aliceBox}
-			save := func() (*snapshotRecord, error) {
-				return saver.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress)
-			}
 			for _, chunks := range [][]string{{"c1", "c2"}, {"c2", "c3"}} {
-				agent.byBox = map[string][]string{"a": hexIDs(chunks...)}
-				if _, err := save(); err != nil {
-					t.Fatal(err)
-				}
+				agent.chunks = hexIDs(chunks...)
+				saveLive(t, saver, statePath{user: alice, box: "cb-00000000000b"}, "b")
 			}
-			agent.byBox = map[string][]string{"a": hexIDs("c1", "c3")}
+			agent.chunks = hexIDs("c1", "c3")
+			agent.streams = true
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var deleting, uploaded sync.Once
@@ -108,7 +104,7 @@ func TestASaveThatReuploadsAChunkWhileTheSharedGCDeletesItCommitsNoSnapshotMissi
 				case op == "delete" && key == p.chunk(hexID("c1")):
 					deleting.Do(func() {
 						go func() {
-							_, err := save()
+							_, err := saver.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress)
 							saved <- err
 						}()
 						<-reuploaded
@@ -126,11 +122,14 @@ func TestASaveThatReuploadsAChunkWhileTheSharedGCDeletesItCommitsNoSnapshotMissi
 				t.Fatalf("collect = %v, want an error only when the delete fails", collected)
 			}
 			err := <-saved
-			if err == nil && !st.has(p.chunk(hexID("c1"))) {
-				t.Fatal("a save that uploaded c1 between the gc's index write and its deletes committed a snapshot whose c1 the gc deleted")
+			if ending == "deleted" && st.has(p.chunk(hexID("c1"))) {
+				t.Fatal("the gc left the reuploaded c1 in the store")
 			}
 			if !errors.Is(err, errIndexCollected) {
 				t.Errorf("save across the gc deletes = %v, want errIndexCollected", err)
+			}
+			if kept, err := saver.kept(t.Context(), p); err != nil || len(kept) != 0 {
+				t.Errorf("snapshot history after the rejected first save = %v, %v, want empty", kept, err)
 			}
 		})
 	}
