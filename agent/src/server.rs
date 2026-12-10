@@ -29,7 +29,7 @@ use crate::pb::state_server::{State, StateServer};
 use crate::pb::{self, Event, fill_credential_request::Secret};
 use crate::runner::Runtime;
 use crate::shuttle::Split;
-use crate::state::{Pause, StateEngine, StateError, plan_pages};
+use crate::state::{Pause, StateEngine, StateError};
 use crate::toolhost::rpc::{self, Call};
 
 // the api pages chunk URLs at 2048 a message, about 1 MB
@@ -49,7 +49,7 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(2);
 
 type ProgressStream = ReceiverStream<Result<pb::TransferProgress, Status>>;
 type SaveStream = ReceiverStream<Result<pb::SaveResponse, Status>>;
-type PlanStream = tokio_stream::Iter<std::vec::IntoIter<Result<pb::PlanResponse, Status>>>;
+type PlanStream = tokio_stream::Empty<Result<pb::PlanResponse, Status>>;
 
 /// Admits only the owner's calls: a share reaches the box through MCP alone.
 #[derive(Clone)]
@@ -348,37 +348,23 @@ impl State for StateSvc {
 
     async fn plan(
         &self,
-        req: Request<pb::PlanRequest>,
+        _req: Request<pb::PlanRequest>,
     ) -> Result<Response<pb::PlanResponse>, Status> {
-        self.engine
-            .plan(req.into_inner())
-            .await
-            .map(Response::new)
-            .map_err(state_status)
+        Err(no_plan())
     }
 
     async fn plan_pages(
         &self,
-        req: Request<pb::PlanRequest>,
+        _req: Request<pb::PlanRequest>,
     ) -> Result<Response<Self::PlanPagesStream>, Status> {
-        let plan = self
-            .engine
-            .plan(req.into_inner())
-            .await
-            .map_err(state_status)?;
-        let pages: Vec<_> = plan_pages(plan).into_iter().map(Ok).collect();
-        Ok(Response::new(tokio_stream::iter(pages)))
+        Err(no_plan())
     }
 
     async fn upload(
         &self,
-        req: Request<pb::UploadRequest>,
+        _req: Request<pb::UploadRequest>,
     ) -> Result<Response<Self::UploadStream>, Status> {
-        let engine = Arc::clone(&self.engine);
-        let req = req.into_inner();
-        Ok(Response::new(progress_stream(move |tx| async move {
-            engine.upload(req, tx).await
-        })))
+        Err(no_plan())
     }
 
     async fn save(
@@ -587,6 +573,10 @@ where
     ReceiverStream::new(rx)
 }
 
+fn no_plan() -> Status {
+    Status::unimplemented("this agent saves through Save only")
+}
+
 fn state_status(e: StateError) -> Status {
     match e {
         StateError::Busy(m) => Status::unavailable(m),
@@ -598,30 +588,6 @@ fn state_status(e: StateError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::PLAN_PAGE;
-
-    #[test]
-    fn a_plan_goes_out_in_pages_with_its_fields_on_the_first() {
-        let chunks = (0..2 * PLAN_PAGE + 1)
-            .map(|i| pb::ChunkRef {
-                id: i.to_string(),
-                size: 1,
-            })
-            .collect();
-        let plan = pb::PlanResponse {
-            snapshot_id: "s".into(),
-            chunks,
-            files: 3,
-            ..pb::PlanResponse::default()
-        };
-        let pages = plan_pages(plan);
-        let sizes: Vec<usize> = pages.iter().map(|p| p.chunks.len()).collect();
-        assert_eq!(sizes, [PLAN_PAGE, PLAN_PAGE, 1]);
-        assert_eq!((pages[0].snapshot_id.as_str(), pages[0].files), ("s", 3));
-        assert!(pages[1..].iter().all(|p| p.snapshot_id.is_empty()));
-        assert_eq!(pages[2].chunks[0].id, (2 * PLAN_PAGE).to_string());
-        assert_eq!(plan_pages(pb::PlanResponse::default()).len(), 1);
-    }
 
     #[tokio::test]
     async fn accepted_sockets_send_without_delay() {

@@ -30,7 +30,7 @@ use crypto::Keys;
 use manifest::{Blob, FileRecord, Manifest, Packed};
 
 pub const TRANSFERS: usize = 32;
-pub const PLAN_PAGE: usize = 2048;
+const PLAN_PAGE: usize = 2048;
 const SPILL_DIR: &str = "spill";
 // a spill leaves the larger of this and a twentieth of the disk free for the box's own writes, past agent.db's copy
 const SPILL_RESERVE: u64 = 1 << 30;
@@ -57,7 +57,6 @@ const REUSE_AGE_MS: i64 = 1_000;
 const STAGING_PREFIX: &str = ".cb-restore-";
 const SQLITE_SIDECARS: [&str; 2] = ["-wal", "-journal"];
 
-const MANIFEST_FILE: &str = "manifest";
 const HOME_ROOT: &str = "home";
 const WORKSPACE_ROOT: &str = "workspace";
 const API_ROOTS: [(&str, &str); 2] = [(HOME_ROOT, "/home/user"), (WORKSPACE_ROOT, "/workspace")];
@@ -144,7 +143,7 @@ pub struct StateEngine {
     desktop_unit: Option<&'static str>,
     save_required: bool,
     http: reqwest::Client,
-    pinned: Mutex<Option<Pinned>>,
+    one: Mutex<()>,
 }
 
 impl StateEngine {
@@ -179,82 +178,8 @@ impl StateEngine {
             desktop_unit,
             save_required,
             http: store_client(STORE_CONNECT_TIMEOUT, STORE_READ_TIMEOUT)?,
-            pinned: Mutex::new(None),
+            one: Mutex::new(()),
         })
-    }
-
-    /// Walks and chunks the state, spools new chunks and pins the snapshot for Upload.
-    pub async fn plan(
-        self: &Arc<Self>,
-        req: pb::PlanRequest,
-    ) -> Result<pb::PlanResponse, StateError> {
-        let engine = Arc::clone(self);
-        tokio::spawn(async move { engine.plan_inner(req).await })
-            .await
-            .map_err(|e| StateError::Failed(format!("plan task: {e}")))?
-    }
-
-    /// Uploads the listed chunks of the pinned snapshot; the call with the manifest writes it last and unpins, so an upload may span calls.
-    pub async fn upload(
-        &self,
-        req: pb::UploadRequest,
-        progress: mpsc::Sender<pb::TransferProgress>,
-    ) -> Result<(), StateError> {
-        let mut pinned = self.pinned.lock().await;
-        let snap = pinned
-            .as_ref()
-            .filter(|p| p.snapshot_id == req.snapshot_id)
-            .ok_or_else(|| {
-                StateError::Invalid(format!(
-                    "snapshot {} is not pinned; plan again",
-                    req.snapshot_id
-                ))
-            })?;
-        let mut jobs = Vec::with_capacity(req.puts.len() + 1);
-        for put in req.puts {
-            if !snap.known.chunks.contains(&put.chunk_id) {
-                return Err(StateError::Invalid(format!(
-                    "chunk {} is not part of snapshot {}",
-                    put.chunk_id, snap.snapshot_id
-                )));
-            }
-            let path = snap.spool.join(&put.chunk_id);
-            jobs.push((put, path));
-        }
-        let has_manifest = req.manifest.is_some();
-        if let Some(manifest) = req.manifest {
-            jobs.push((manifest, snap.spool.join(MANIFEST_FILE)));
-        }
-        let mut total = 0;
-        for (put, path) in &jobs {
-            total += match tokio::fs::metadata(path).await {
-                Ok(m) => m.len(),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(StateError::Invalid(format!(
-                        "chunk {} was not spooled because the last upload held it; plan again without a parent",
-                        put.chunk_id
-                    )));
-                }
-                Err(e) => return Err(format!("stat {}: {e}", path.display()).into()),
-            };
-        }
-        let mut meter = Meter::new(total, jobs.len(), progress);
-        let manifest_job = if has_manifest { jobs.pop() } else { None };
-        let mut puts = stream::iter(jobs.into_iter().map(|(put, path)| self.put(put, path)))
-            .buffer_unordered(TRANSFERS);
-        while let Some(done) = puts.next().await {
-            meter.add(done?).await;
-        }
-        let Some((put, path)) = manifest_job else {
-            meter.send().await;
-            return Ok(());
-        };
-        meter.add(self.put(put, path).await?).await;
-        self.save_known(&snap.known).await?;
-        let _ = tokio::fs::remove_dir_all(&snap.spool).await;
-        *pinned = None;
-        meter.finish(&req.snapshot_id).await;
-        Ok(())
     }
 
     pub async fn save<S>(
@@ -265,10 +190,9 @@ impl StateEngine {
     where
         S: Stream<Item = Result<pb::SaveRequest, String>> + Unpin,
     {
-        let mut pinned = self.pinned.lock().await;
+        let _one = self.one.lock().await;
         let req = first_plan(&mut reqs).await?;
         let (keys, key_id) = keys_of(&req)?;
-        unpin(&mut pinned).await;
         tokio::fs::create_dir_all(&self.work)
             .await
             .map_err(|e| format!("create {}: {e}", self.work.display()))?;
@@ -288,7 +212,7 @@ impl StateEngine {
     where
         S: Stream<Item = Result<pb::RestoreRequest, String>> + Unpin,
     {
-        let _one = self.pinned.lock().await;
+        let _one = self.one.lock().await;
         let opened = self.open(&mut reqs).await?;
         let cache = self.cache().await?;
         let result = self.restore_from(opened, reqs, &cache, progress).await;
@@ -305,7 +229,7 @@ impl StateEngine {
     where
         S: Stream<Item = Result<pb::RestoreRequest, String>> + Unpin,
     {
-        let _one = self.pinned.lock().await;
+        let _one = self.one.lock().await;
         let opened = self.open(&mut reqs).await?;
         let scope = opened
             .scope
@@ -364,7 +288,7 @@ impl StateEngine {
         let answer = self.answer(keys, offers, &mut reqs);
         tokio::pin!(answer);
         let cutting = async {
-            let cut = self.cut(keys, key_id, &req.parent, quiesced, ChunkOut::Offer(offers));
+            let cut = self.cut(keys, key_id, &req.parent, quiesced, offers);
             tokio::pin!(cut);
             tokio::select! {
                 cut = &mut cut => cut,
@@ -470,21 +394,6 @@ impl StateEngine {
                 Ok(size)
             }
         }
-    }
-
-    async fn plan_inner(&self, req: pb::PlanRequest) -> Result<pb::PlanResponse, StateError> {
-        let mut pinned = self.pinned.lock().await;
-        let (keys, key_id) = keys_of(&req)?;
-        unpin(&mut pinned).await;
-        let quiesced = is_quiesced(&req);
-        let (snapshot, response) = self
-            .while_quiesced(
-                quiesced,
-                self.snapshot(&keys, key_id, &req.parent, quiesced),
-            )
-            .await?;
-        *pinned = Some(snapshot);
-        Ok(response)
     }
 
     async fn while_quiesced<T>(
@@ -882,45 +791,13 @@ impl StateEngine {
         }
     }
 
-    async fn snapshot(
-        &self,
-        keys: &Arc<Keys>,
-        key_id: &str,
-        parent: &str,
-        quiesced: bool,
-    ) -> Result<(Pinned, pb::PlanResponse), StateError> {
-        let spool = self.work.join(new_id("spool"));
-        tokio::fs::create_dir_all(&spool)
-            .await
-            .map_err(|e| format!("create {}: {e}", spool.display()))?;
-        let result = async {
-            let cut = self
-                .cut(keys, key_id, parent, quiesced, ChunkOut::Spool(&spool))
-                .await?;
-            tokio::fs::write(spool.join(MANIFEST_FILE), &cut.manifest)
-                .await
-                .map_err(|e| format!("write manifest: {e}"))?;
-            let pinned = Pinned {
-                snapshot_id: cut.response.snapshot_id.clone(),
-                spool: spool.clone(),
-                known: cut.known,
-            };
-            Ok((pinned, cut.response))
-        }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_dir_all(&spool).await;
-        }
-        result
-    }
-
     async fn cut(
         &self,
         keys: &Arc<Keys>,
         key_id: &str,
         parent: &str,
         quiesced: bool,
-        out: ChunkOut<'_>,
+        out: &Offers,
     ) -> Result<Cut, StateError> {
         let mut last = if parent.is_empty() {
             Known::default()
@@ -1347,13 +1224,6 @@ struct Cut {
     known: Known,
 }
 
-/// The snapshot waiting for Upload.
-struct Pinned {
-    snapshot_id: String,
-    spool: PathBuf,
-    known: Known,
-}
-
 struct Filled {
     meter: Meter,
     sizes: HashMap<String, u64>,
@@ -1489,29 +1359,6 @@ struct Packable {
     prev: Option<Reuse>,
 }
 
-enum ChunkOut<'a> {
-    Spool(&'a Path),
-    Offer(&'a Offers),
-}
-
-impl ChunkOut<'_> {
-    // the copy is on disk now, so the free space a spill sees already leaves it out
-    fn db_copied(&self) {
-        if let ChunkOut::Offer(offers) = self {
-            offers.db.store(0, Ordering::Relaxed);
-        }
-    }
-
-    async fn send(&self, keys: &Arc<Keys>, id: String, chunk: Bytes) -> Result<(), String> {
-        match self {
-            ChunkOut::Spool(spool) => {
-                write_sealed(Arc::clone(keys), &spool.join(&id), id, chunk).await
-            }
-            ChunkOut::Offer(offers) => offers.offer(keys, id, chunk).await,
-        }
-    }
-}
-
 enum Offered {
     InMemory(Bytes, OwnedSemaphorePermit),
     Spilled {
@@ -1626,6 +1473,11 @@ impl Offers {
         Some(path)
     }
 
+    // the copy is on disk now, so the free space a spill sees already leaves it out
+    fn db_copied(&self) {
+        self.db.store(0, Ordering::Relaxed);
+    }
+
     fn close(&self) {
         self.slots.close();
     }
@@ -1641,10 +1493,10 @@ impl Offers {
     }
 }
 
-/// Splits byte streams into content-defined chunks and hands the ones the last upload did not hold to `out`.
+/// Splits byte streams into content-defined chunks and offers the ones the last upload or restore did not hold.
 struct Chunker<'a> {
     keys: Arc<Keys>,
-    out: ChunkOut<'a>,
+    out: &'a Offers,
     known: &'a HashSet<String>,
     sizes: std::sync::Mutex<HashMap<String, u64>>,
 }
@@ -1772,7 +1624,7 @@ impl Chunker<'_> {
                 .map_err(|e| format!("id task: {e}"))??;
         let first = crate::lock(&self.sizes).insert(id.clone(), len).is_none();
         if first && !self.known.contains(&id) {
-            self.out.send(&self.keys, id.clone(), chunk).await?;
+            self.out.offer(&self.keys, id.clone(), chunk).await?;
         }
         Ok(id)
     }
@@ -1823,10 +1675,6 @@ impl Meter {
         let _ = self.tx.send(self.msg.clone()).await;
     }
 
-    async fn send(&mut self) {
-        let _ = self.tx.send(self.msg.clone()).await;
-    }
-
     async fn finish(&mut self, manifest_id: &str) {
         self.msg.finished = true;
         manifest_id.clone_into(&mut self.msg.manifest_id);
@@ -1845,7 +1693,7 @@ enum Small {
     Unreadable,
 }
 
-pub fn plan_pages(mut plan: pb::PlanResponse) -> Vec<pb::PlanResponse> {
+fn plan_pages(mut plan: pb::PlanResponse) -> Vec<pb::PlanResponse> {
     let mut chunks = std::mem::take(&mut plan.chunks).into_iter();
     plan.chunks = chunks.by_ref().take(PLAN_PAGE).collect();
     let mut pages = vec![plan];
@@ -1901,12 +1749,6 @@ fn keys_of(req: &pb::PlanRequest) -> Result<(Arc<Keys>, &str), StateError> {
 
 fn is_quiesced(req: &pb::PlanRequest) -> bool {
     req.consistency == i32::from(pb::Consistency::Quiesced)
-}
-
-async fn unpin(pinned: &mut Option<Pinned>) {
-    if let Some(old) = pinned.take() {
-        let _ = tokio::fs::remove_dir_all(&old.spool).await;
-    }
 }
 
 async fn send_plan(
@@ -2316,6 +2158,12 @@ fn causes(e: &dyn std::error::Error) -> String {
 mod tests {
     use super::*;
 
+    type Saving = (
+        mpsc::Sender<Result<pb::SaveRequest, String>>,
+        mpsc::Receiver<pb::SaveResponse>,
+        tokio::task::JoinHandle<Result<(), StateError>>,
+    );
+
     fn small_file(path: &str, size: u64) -> Prepared {
         let entry = Entry {
             root: WORKSPACE_ROOT.to_owned(),
@@ -2413,9 +2261,11 @@ mod tests {
         });
         let engine = test_engine(dir.path(), socket).await;
         let known = HashSet::new();
+        let (tx, _offered) = mpsc::channel(8);
+        let offers = Offers::new(tx, dir.path().join(SPILL_DIR), 0);
         let chunker = Chunker {
             keys: Arc::new(Keys::derive(&[7u8; 32]).unwrap()),
-            out: ChunkOut::Spool(dir.path()),
+            out: &offers,
             known: &known,
             sizes: std::sync::Mutex::new(HashMap::new()),
         };
@@ -2484,7 +2334,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_plan_resumes_chrome_before_the_next_plan_even_after_failure() {
+    async fn a_hung_up_save_resumes_chrome_before_the_next_save_even_after_failure() {
         for phase in ["browser_close", "state_walk"] {
             for failed in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
@@ -2529,29 +2379,13 @@ mod tests {
                     }
                 });
                 let engine = Arc::new(test_engine(dir.path(), socket).await);
-                let request = pb::PlanRequest {
-                    key: Some(pb::StateKey {
-                        key_id: "key".to_owned(),
-                        key: vec![7; 32].into(),
-                    }),
-                    consistency: pb::Consistency::Quiesced.into(),
-                    ..Default::default()
-                };
-                let next_request = pb::PlanRequest {
-                    consistency: pb::Consistency::Live.into(),
-                    ..request.clone()
-                };
-                let caller = {
-                    let engine = Arc::clone(&engine);
-                    tokio::spawn(async move { engine.plan(request).await })
-                };
+                let (hang_up, answers, first) = start_save(&engine, pb::Consistency::Quiesced);
                 tokio::time::timeout(Duration::from_secs(5), async {
                     while calls.recv().await.as_deref() != Some(phase) {}
                 })
                 .await
                 .unwrap();
-                caller.abort();
-                assert!(caller.await.unwrap_err().is_cancelled());
+                drop((hang_up, answers));
                 assert!(engine.pause.turns.try_read().is_err());
                 release.notify_one();
                 tokio::time::timeout(Duration::from_secs(5), async {
@@ -2560,29 +2394,57 @@ mod tests {
                 .await
                 .unwrap();
                 assert!(engine.pause.turns.try_write().is_ok());
-                let next = {
-                    let engine = Arc::clone(&engine);
-                    tokio::spawn(async move { engine.plan(next_request).await })
-                };
+                let (reqs, mut answers, next) = start_save(&engine, pb::Consistency::Live);
                 assert!(
                     tokio::time::timeout(Duration::from_millis(50), calls.recv())
                         .await
                         .is_err()
                 );
                 ready.notify_one();
-                let planned = tokio::time::timeout(Duration::from_secs(5), next)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(planned.is_ok(), !failed);
+                let planned = tokio::time::timeout(Duration::from_secs(5), async {
+                    while let Some(msg) = answers.recv().await {
+                        if msg.planned {
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .await
+                .unwrap();
+                assert_eq!(planned, !failed);
                 tokio::time::timeout(Duration::from_secs(5), server)
                     .await
                     .unwrap()
                     .unwrap();
                 assert!(engine.pause.turns.try_write().is_ok());
-                assert_eq!(engine.pinned.lock().await.is_some(), !failed);
+                assert!(first.await.unwrap().is_err());
+                drop(reqs);
+                assert!(next.await.unwrap().is_err());
             }
         }
+    }
+
+    #[test]
+    fn a_plan_goes_out_in_pages_with_its_fields_on_the_first() {
+        let chunks = (0..2 * PLAN_PAGE + 1)
+            .map(|i| pb::ChunkRef {
+                id: i.to_string(),
+                size: 1,
+            })
+            .collect();
+        let plan = pb::PlanResponse {
+            snapshot_id: "s".into(),
+            chunks,
+            files: 3,
+            ..pb::PlanResponse::default()
+        };
+        let pages = plan_pages(plan);
+        let sizes: Vec<usize> = pages.iter().map(|p| p.chunks.len()).collect();
+        assert_eq!(sizes, [PLAN_PAGE, PLAN_PAGE, 1]);
+        assert_eq!((pages[0].snapshot_id.as_str(), pages[0].files), ("s", 3));
+        assert!(pages[1..].iter().all(|p| p.snapshot_id.is_empty()));
+        assert_eq!(pages[2].chunks[0].id, (2 * PLAN_PAGE).to_string());
+        assert_eq!(plan_pages(pb::PlanResponse::default()).len(), 1);
     }
 
     #[cfg(windows)]
@@ -2783,9 +2645,9 @@ mod tests {
     async fn a_new_engine_clears_what_a_killed_operation_left_and_keeps_the_known_chunks() {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
-        for spool in ["spool-1", "restore-2"] {
-            std::fs::create_dir_all(work.join(spool)).unwrap();
-            std::fs::write(work.join(spool).join("chunk"), b"sealed").unwrap();
+        for left in [SPILL_DIR, "restore-2"] {
+            std::fs::create_dir_all(work.join(left)).unwrap();
+            std::fs::write(work.join(left).join("chunk"), b"sealed").unwrap();
         }
         std::fs::write(work.join("agent-db-3.db"), b"db").unwrap();
         std::fs::write(work.join(KNOWN_FILE), b"{}").unwrap();
@@ -2801,9 +2663,11 @@ mod tests {
     async fn a_toolhost_out_of_reach_fails_the_read_instead_of_skipping_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let known = HashSet::new();
+        let (tx, _offered) = mpsc::channel(1);
+        let offers = Offers::new(tx, dir.path().join(SPILL_DIR), 0);
         let chunker = Chunker {
             keys: Arc::new(Keys::derive(&[7u8; 32]).unwrap()),
-            out: ChunkOut::Spool(dir.path()),
+            out: &offers,
             known: &known,
             sizes: std::sync::Mutex::new(HashMap::new()),
         };
@@ -2844,6 +2708,30 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    fn start_save(engine: &Arc<StateEngine>, consistency: pb::Consistency) -> Saving {
+        let (reqs, rx) = mpsc::channel(8);
+        reqs.try_send(Ok(pb::SaveRequest {
+            plan: Some(pb::PlanRequest {
+                key: Some(pb::StateKey {
+                    key_id: "key".to_owned(),
+                    key: vec![7; 32].into(),
+                }),
+                consistency: consistency.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .unwrap();
+        let (out, answers) = mpsc::channel(64);
+        let engine = Arc::clone(engine);
+        let save = tokio::spawn(async move {
+            engine
+                .save(tokio_stream::wrappers::ReceiverStream::new(rx), out)
+                .await
+        });
+        (reqs, answers, save)
     }
 
     async fn cutting_store(cuts: u32) -> String {
