@@ -174,7 +174,7 @@ impl StateEngine {
                 Ok(size)
             }
             Offered::Spilled { path, size, .. } => {
-                self.put(put, path.clone()).await?;
+                self.put(&put, &path).await?;
                 let _ = tokio::fs::remove_file(&path).await;
                 Ok(size)
             }

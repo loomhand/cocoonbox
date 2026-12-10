@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,26 +10,21 @@ const ATTEMPTS: u32 = 3;
 const RETRY_BASE: Duration = Duration::from_millis(500);
 
 impl StateEngine {
-    pub(super) async fn put(&self, put: pb::PresignedPut, path: PathBuf) -> Result<u64, String> {
+    pub(super) async fn put(&self, put: &pb::PresignedPut, path: &Path) -> Result<(), String> {
         let body = Bytes::from(
-            tokio::fs::read(&path)
+            tokio::fs::read(path)
                 .await
                 .map_err(|e| format!("read {}: {e}", path.display()))?,
         );
-        self.put_body(&put, body).await
+        self.put_body(put, body).await
     }
 
-    pub(super) async fn put_body(
-        &self,
-        put: &pb::PresignedPut,
-        body: Bytes,
-    ) -> Result<u64, String> {
-        let size = body.len() as u64;
+    pub(super) async fn put_body(&self, put: &pb::PresignedPut, body: Bytes) -> Result<(), String> {
         send_retrying(&format!("put {}", put.chunk_id), || {
             self.http.put(&put.url).body(body.clone())
         })
         .await?;
-        Ok(size)
+        Ok(())
     }
 }
 

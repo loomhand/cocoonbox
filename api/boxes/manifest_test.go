@@ -85,8 +85,28 @@ func TestOpenSealedRejectsTamperingAndOtherIDs(t *testing.T) {
 	}
 }
 
+func TestOpenManifestReadsVersionsOneAndTwoAndRefusesOthers(t *testing.T) {
+	env := newStateEnv(t)
+	p := statePath{user: alice, box: aliceBox}
+	key, _ := env.keys.StateKey(env.ctx, alice)
+	for v := range manifestVersion + 2 {
+		id, sealed := sealManifestVersion(key.Secret, v, sampleFiles())
+		if err := env.store.Put(env.ctx, p.manifest(id), sealed); err != nil {
+			t.Fatal(err)
+		}
+		m, err := env.svc.state.openManifest(env.ctx, p, key, id)
+		if ok := v >= 1 && v <= manifestVersion; ok != (err == nil) || ok && m.Version != v {
+			t.Errorf("version %d: %+v, %v", v, m, err)
+		}
+	}
+}
+
 func sealManifest(secret []byte, files []manifestFile) (string, []byte) {
-	plain, err := json.Marshal(manifest{Version: manifestVersion, Files: files})
+	return sealManifestVersion(secret, manifestVersion, files)
+}
+
+func sealManifestVersion(secret []byte, version int, files []manifestFile) (string, []byte) {
+	plain, err := json.Marshal(manifest{Version: version, Files: files})
 	if err != nil {
 		panic(err)
 	}

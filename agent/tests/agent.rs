@@ -1891,6 +1891,56 @@ fn tree(roots: &[&Path]) -> Vec<(PathBuf, String)> {
     out
 }
 
+fn small_tree(root: &Path, n: usize, seed: u64) {
+    for i in 0..n {
+        let dir = root.join(format!("d{}/s{}", i % 17, i % 5));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("f{i}.txt")),
+            noise(1 + (i * 37) % 20_000, seed + i as u64),
+        )
+        .unwrap();
+    }
+}
+
+fn tree_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, u32, u128)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            out.push((
+                path.strip_prefix(root).unwrap().to_path_buf(),
+                std::fs::read(&path).unwrap(),
+                meta.permissions().mode() & 0o7777,
+                mtime,
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn record_of<'a>(m: &'a Value, path: &str) -> &'a Value {
+    m["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap()
+}
+
 #[tokio::test]
 async fn credential_guards_every_surface() {
     let h = Harness::start(Vec::new()).await;
@@ -6313,56 +6363,6 @@ async fn restore_fetches_a_chunk_shared_by_several_files_once() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
-fn small_tree(root: &Path, n: usize, seed: u64) {
-    for i in 0..n {
-        let dir = root.join(format!("d{}/s{}", i % 17, i % 5));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join(format!("f{i}.txt")),
-            noise(1 + (i * 37) % 20_000, seed + i as u64),
-        )
-        .unwrap();
-    }
-}
-
-fn tree_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, u32, u128)> {
-    let mut out = Vec::new();
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        for e in std::fs::read_dir(&dir).unwrap() {
-            let path = e.unwrap().path();
-            let meta = std::fs::symlink_metadata(&path).unwrap();
-            if meta.is_dir() {
-                dirs.push(path);
-                continue;
-            }
-            let mtime = meta
-                .modified()
-                .unwrap()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis();
-            out.push((
-                path.strip_prefix(root).unwrap().to_path_buf(),
-                std::fs::read(&path).unwrap(),
-                meta.permissions().mode() & 0o7777,
-                mtime,
-            ));
-        }
-    }
-    out.sort();
-    out
-}
-
-fn record_of<'a>(m: &'a Value, path: &str) -> &'a Value {
-    m["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["path"] == path)
-        .unwrap()
-}
-
 #[tokio::test]
 async fn small_files_restore_from_a_few_packs_with_their_modes_and_mtimes() {
     let h = Harness::start(Vec::new()).await;
@@ -6589,6 +6589,35 @@ async fn a_small_sqlite_file_leaves_its_pack_so_its_neighbours_are_reused_unread
     let m3 = manifest_of(&objects, &third.snapshot_id);
     for path in &neighbours {
         assert_eq!(pack_of(&m3, path), stand_in, "{path} was read again");
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_of_version_0_or_past_the_agents_fails_the_restore_and_changes_nothing() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    std::fs::write(h.workspace.join("kept"), b"saved").unwrap();
+    let planned = save(&h, &base, &objects, pb::Consistency::Live, "")
+        .await
+        .plan;
+    std::fs::write(h.workspace.join("kept"), b"current").unwrap();
+    let keys = cocoonbox_agent::state::crypto::Keys::derive(&state_key().key).unwrap();
+    for version in [0, cocoonbox_agent::state::manifest::VERSION + 1] {
+        let mut m = manifest_of(&objects, &planned.snapshot_id);
+        m["version"] = version.into();
+        let plain = serde_json::to_vec(&m).unwrap();
+        let id = keys.id(&plain).unwrap();
+        objects
+            .lock()
+            .unwrap()
+            .insert(id.clone(), keys.seal(&id, &plain).unwrap());
+        let err = restore(&h, &base, &objects, &id).await.unwrap_err();
+        assert!(
+            err.message()
+                .contains(&format!("manifest version {version} is not supported")),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(h.workspace.join("kept")).unwrap(), b"current");
     }
 }
 
