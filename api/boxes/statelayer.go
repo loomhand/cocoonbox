@@ -124,6 +124,14 @@ func (idx chunkIndex) stored(keyID string) map[string]bool {
 	return stored
 }
 
+// userIndex is what a save reads of the chunk index before its plan.
+type userIndex struct {
+	stored     map[string]bool
+	generation int64
+	// indexed reports whether the user's index exists.
+	indexed bool
+}
+
 type head struct {
 	Latest    string `json:"latest"`
 	SavedAtMs int64  `json:"saved_at_ms"`
@@ -283,20 +291,20 @@ func (l *stateLayer) finish(ctx context.Context, p statePath, keyID string, rec 
 }
 
 func (l *stateLayer) snapshot(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc) (*snapshotRecord, error) {
-	rec, err := l.stream(ctx, auth, p, ep, key, consistency, parent, progress)
+	idx, err := l.index(ctx, p, key.GetKeyId())
+	if err != nil {
+		return nil, err
+	}
+	rec, err := l.stream(ctx, auth, p, ep, key, consistency, parent, progress, idx)
 	if errors.Is(err, dialer.ErrNoSave) {
-		return l.planUpload(ctx, auth, p, ep, key, consistency, parent, progress)
+		return l.planUpload(ctx, auth, p, ep, key, consistency, parent, progress, idx)
 	}
 	return rec, err
 }
 
 // stream saves through State.Save, which puts each chunk the index lacks as the agent cuts it.
-func (l *stateLayer) stream(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc) (*snapshotRecord, error) {
-	stored, generation, indexed, err := l.index(ctx, p, key.GetKeyId())
-	if err != nil {
-		return nil, err
-	}
-	s := &streamedSave{l: l, ctx: ctx, p: p, keyID: key.GetKeyId(), consistency: consistency, progress: progress, stored: stored, indexed: indexed, put: map[string]bool{}}
+func (l *stateLayer) stream(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc, idx userIndex) (*snapshotRecord, error) {
+	s := &streamedSave{l: l, ctx: ctx, p: p, keyID: key.GetKeyId(), consistency: consistency, progress: progress, userIndex: idx, put: map[string]bool{}}
 	first := &agentv1.SaveRequest{Plan: &agentv1.PlanRequest{Key: key, Consistency: consistency, Parent: parent}}
 	if err := l.agents.Save(auth(ctx), p.box, ep, first, s.answer); err != nil {
 		return nil, fmt.Errorf("save: %w", err)
@@ -307,11 +315,11 @@ func (l *stateLayer) stream(ctx context.Context, auth agentAuth, p statePath, ep
 	if id := s.final.GetManifestId(); id != s.rec.ID {
 		return nil, fmt.Errorf("agent finished manifest %q, want %s", id, s.rec.ID)
 	}
-	s.rec.indexGeneration, s.rec.indexed = generation, s.indexed
+	s.rec.indexGeneration, s.rec.indexed = idx.generation, s.indexed
 	return s.rec, nil
 }
 
-func (l *stateLayer) planUpload(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc) (*snapshotRecord, error) {
+func (l *stateLayer) planUpload(ctx context.Context, auth agentAuth, p statePath, ep machines.Endpoint, key *agentv1.StateKey, consistency agentv1.Consistency, parent string, progress dialer.ProgressFunc, idx userIndex) (*snapshotRecord, error) {
 	var rec *snapshotRecord
 	err := l.agents.Plan(auth(ctx), p.box, ep, &agentv1.PlanRequest{Key: key, Consistency: consistency, Parent: parent}, func(page *agentv1.PlanResponse) error {
 		var err error
@@ -324,25 +332,16 @@ func (l *stateLayer) planUpload(ctx context.Context, auth agentAuth, p statePath
 	if rec == nil {
 		return nil, errors.New("plan: agent sent no plan")
 	}
-	stored, generation, indexed, err := l.readIndex(ctx, p, key.GetKeyId())
-	if err != nil {
-		return nil, err
+	if !idx.indexed {
+		if err := l.retry(ctx, func() error { return l.openIndex(ctx, p, key.GetKeyId()) }); err != nil {
+			return nil, err
+		}
 	}
-	rec.indexGeneration, rec.indexed = generation, indexed
-	if err = l.upload(ctx, auth, p, ep, rec, key, newChunks(rec, stored), progress); err != nil {
+	rec.indexGeneration, rec.indexed = idx.generation, true
+	if err := l.upload(ctx, auth, p, ep, rec, key, newChunks(rec, idx.stored), progress); err != nil {
 		return nil, err
 	}
 	return rec, nil
-}
-
-// readIndex reads the user's chunk index, opening one when there is none.
-func (l *stateLayer) readIndex(ctx context.Context, p statePath, keyID string) (stored map[string]bool, generation int64, indexed bool, err error) {
-	stored, generation, indexed, err = l.index(ctx, p, keyID)
-	if err == nil && !indexed {
-		err = l.retry(ctx, func() error { return l.openIndex(ctx, p, keyID) })
-		indexed = true
-	}
-	return stored, generation, indexed, err
 }
 
 // upload sends missing in batches presigned just before each call, and the manifest with the last batch.
@@ -772,16 +771,16 @@ func (l *stateLayer) invalidateAll() {
 	l.dropped++
 }
 
-func (l *stateLayer) index(ctx context.Context, p statePath, keyID string) (map[string]bool, int64, bool, error) {
+func (l *stateLayer) index(ctx context.Context, p statePath, keyID string) (userIndex, error) {
 	var idx chunkIndex
 	err := getJSON(ctx, l.store, p.index(), &idx)
 	if errors.Is(err, store.ErrNotFound) {
-		return idx.stored(keyID), 0, false, nil
+		return userIndex{stored: idx.stored(keyID)}, nil
 	}
 	if err != nil {
-		return nil, 0, false, err
+		return userIndex{}, err
 	}
-	return idx.stored(keyID), idx.Generation, true, nil
+	return userIndex{stored: idx.stored(keyID), generation: idx.Generation, indexed: true}, nil
 }
 
 func (l *stateLayer) userLock(user string) *sync.RWMutex {
@@ -831,12 +830,10 @@ type streamedSave struct {
 	keyID       string
 	consistency agentv1.Consistency
 	progress    dialer.ProgressFunc
-	stored      map[string]bool
-	// indexed reports whether the user's index exists.
-	indexed bool
-	put     map[string]bool
-	rec     *snapshotRecord
-	final   *agentv1.TransferProgress
+	userIndex
+	put   map[string]bool
+	rec   *snapshotRecord
+	final *agentv1.TransferProgress
 }
 
 func (s *streamedSave) answer(msg *agentv1.SaveResponse) (*agentv1.SaveRequest, error) {
