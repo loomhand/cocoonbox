@@ -3,7 +3,7 @@
 set -eu
 alias=/run/user/$(id -u)/ice-session
 pid=$(printf %s "$SESSION_MANAGER" | sed -n 's#.*unix/[^:]*:/tmp/.ICE-unix/\([0-9]*\).*#\1#p')
-[ -n "$pid" ]
+[ -n "$pid" ] || { echo "shuttle-session: SESSION_MANAGER names no ICE address" >&2; exit 1; }
 ln -sfn "/tmp/.ICE-unix/$pid" "$alias"
 iceauth list | awk -v p=":/tmp/.ICE-unix/$pid" -v sm=",$SESSION_MANAGER," '
 	$3 ~ /^unix\// && substr($3, length($3) - length(p) + 1) == p {
@@ -12,6 +12,5 @@ iceauth list | awk -v p=":/tmp/.ICE-unix/$pid" -v sm=",$SESSION_MANAGER," '
 	}
 	END { for (k in best) print best[k] }' |
 	while read -r proto _ _ name cookie; do
-		iceauth remove protoname="$proto" netid="unix/:$alias" 2>/dev/null || true
 		iceauth add "$proto" "" "unix/:$alias" "$name" "$cookie"
 	done

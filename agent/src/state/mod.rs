@@ -1367,7 +1367,7 @@ struct Known {
 }
 
 /// A file's stamp at the last upload and its chunks with their sizes.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Reuse {
     size: u64,
     mtime_ms: i64,
@@ -1485,7 +1485,6 @@ struct Packable {
     prev: Option<Reuse>,
 }
 
-#[derive(Clone, Copy)]
 enum ChunkOut<'a> {
     Spool(&'a Path),
     Offer(&'a Offers),

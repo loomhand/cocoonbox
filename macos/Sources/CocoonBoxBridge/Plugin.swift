@@ -5,7 +5,7 @@ import Foundation
 public enum Plugin {
     public static let name = "cocoonbox"
     public static let marketplace = "cocoonbox"
-    static let version = "0.17.0"
+    static let version = "0.18.0"
     static let summary = "Drive your cocoonbox, a cloud desktop or Android phone: its shell, files and screen, a desktop's browser, and its lifecycle (wake, save, upgrade, hibernate); move a coding task into it and back."
 
     // files maps paths under the marketplace root to their contents.

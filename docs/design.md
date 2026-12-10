@@ -2068,13 +2068,13 @@ A crash between 2 and 3 leaves orphan records; the next prune finds them by list
 
 Sweep (per user, after the prune):
 1. **Mark, without a lock.** Read every box's timeline and the chunk list of every record it names. Records are immutable and pruning only removes, so what is marked stays true; only saves that commit later add references. List `<user>/chunks/`.
-2. **Take the user's lock** exclusively, then the index lock. Every save holds the user's lock shared from its start to its commit, so no save is between its index read and its commit while the sweep runs; on a store with conditional writes a save holds it for its commit only, and that commit fails when the sweep rewrote the index after the save read it. Re-list the user's boxes, re-read the timelines and mark the records committed since step 1.
+2. **Take the user's lock** exclusively, then the index lock. Every save holds the user's lock shared from its start to its commit, so no save is between its index read and its commit while the sweep runs; with the shared table and a store with conditional writes, a save holds it for its commit only, and that commit fails when the sweep rewrote the index after the save read it. Re-list the user's boxes, re-read the timelines and mark the records committed since step 1.
 3. **Garbage** = the index and the chunk listing, minus the marked chunks.
 4. **Still under the lock:** write the index without the garbage, then delete the garbage objects (`DeleteObjects`, `state.gc.delete_batch` per call, at most 1000), then move the index generation once more, then release.
    - The index goes first. A crash after it leaves only unindexed objects: a save that needs one uploads it again, and the next sweep deletes the rest.
    - The reverse order would leave index entries for deleted chunks, and a save would skip uploading a chunk that is gone.
    - The deletes stay under the lock: once the lock is released, a save may upload a chunk from the garbage set again, and a late delete would remove it.
-   - The second generation move fails the commit of a save that read the index during the deletes, since that save may have uploaded a garbage chunk again just before its delete. It runs even after a failed or canceled delete, bounded by 1 min of its own; a crash before it leaves that window open.
+   - The second generation move fails the commit of a save that read the index during the deletes, since that save may have uploaded a garbage chunk again just before its delete. It runs even after a failed or canceled delete, bounded by 1 min of its own. A crash before it, or a move that fails its retries, leaves that window open; the pass then fails and logs.
 
 Why it is safe against the agent's stamp reuse: the agent's known chunks are those of its last upload, which is the box's head, and the head is always kept. If they are ever ahead of the index, the existing heal applies (Upload refused, plan again without a parent, §22.5).
 

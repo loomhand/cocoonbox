@@ -641,8 +641,11 @@ func TestAStreamedFirstSaveCommitsNoChunkAGCDeletedUnderIt(t *testing.T) {
 		})
 	}
 	_, err := layer.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress)
-	if err == nil && !st.has(p.chunk(hexID("c1"))) {
-		t.Error("the save committed a snapshot whose chunk c1 the gc deleted")
+	if !errors.Is(err, errIndexCollected) {
+		t.Errorf("save across the gc = %v, want errIndexCollected", err)
+	}
+	if st.has(p.chunk(hexID("c1"))) {
+		t.Error("the gc left c1, which no committed snapshot names")
 	}
 }
 
