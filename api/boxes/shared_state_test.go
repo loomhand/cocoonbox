@@ -78,61 +78,62 @@ func TestSharedGCExcludesSaveCommitsUntilTimelineAndChunkDeletesFinish(t *testin
 }
 
 func TestASaveThatReuploadsAChunkWhileTheSharedGCDeletesItCommitsNoSnapshotMissingIt(t *testing.T) {
-	for _, ending := range []string{"deleted", "partial", "canceled"} {
-		t.Run(ending, func(t *testing.T) {
-			st := newVersionedStore()
-			agent := newFakeAgent(st.fakeStore)
-			saver, collector := st.layer(agent), st.layer(agent)
-			saver.shared = clustertest.Open(t)
-			collector.shared = saver.shared
-			p := statePath{user: alice, box: aliceBox}
-			save := func() (*snapshotRecord, error) {
-				return saver.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress)
-			}
-			for _, chunks := range [][]string{{"c1", "c2"}, {"c2", "c3"}} {
-				agent.byBox = map[string][]string{"a": hexIDs(chunks...)}
-				if _, err := save(); err != nil {
-					t.Fatal(err)
+	for _, streams := range []bool{false, true} {
+		for _, ending := range []string{"deleted", "partial", "canceled"} {
+			t.Run(fmt.Sprintf("streams=%t/%s", streams, ending), func(t *testing.T) {
+				st := newVersionedStore()
+				agent := newFakeAgent(st.fakeStore)
+				saver, collector := st.layer(agent), st.layer(agent)
+				saver.shared = clustertest.Open(t)
+				collector.shared = saver.shared
+				p := statePath{user: alice, box: aliceBox}
+				for _, chunks := range [][]string{{"c1", "c2"}, {"c2", "c3"}} {
+					agent.chunks = hexIDs(chunks...)
+					saveLive(t, saver, statePath{user: alice, box: "cb-00000000000b"}, "b")
 				}
-			}
-			agent.byBox = map[string][]string{"a": hexIDs("c1", "c3")}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var deleting, uploaded sync.Once
-			reuploaded := make(chan struct{})
-			saved := make(chan error, 1)
-			st.before = func(op, key string) {
-				switch {
-				case op == "put" && strings.HasPrefix(key, p.manifests()):
-					uploaded.Do(func() { close(reuploaded) })
-				case op == "delete" && key == p.chunk(hexID("c1")):
-					deleting.Do(func() {
-						go func() {
-							_, err := save()
-							saved <- err
-						}()
-						<-reuploaded
-						switch ending {
-						case "partial":
-							st.failNext(key, 1)
-						case "canceled":
-							cancel()
-						}
-					})
+				agent.chunks = hexIDs("c1", "c3")
+				agent.streams = streams
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var deleting, uploaded sync.Once
+				reuploaded := make(chan struct{})
+				saved := make(chan error, 1)
+				st.before = func(op, key string) {
+					switch {
+					case op == "put" && strings.HasPrefix(key, p.manifests()):
+						uploaded.Do(func() { close(reuploaded) })
+					case op == "delete" && key == p.chunk(hexID("c1")):
+						deleting.Do(func() {
+							go func() {
+								_, err := saver.save(t.Context(), noAuth, p, machines.Endpoint{Key: "a"}, "", false, agentv1.Consistency_CONSISTENCY_LIVE, noProgress)
+								saved <- err
+							}()
+							<-reuploaded
+							switch ending {
+							case "partial":
+								st.failNext(key, 1)
+							case "canceled":
+								cancel()
+							}
+						})
+					}
 				}
-			}
-			_, collected := collector.collect(ctx, alice, GCOptions{DeleteBatch: 1000}, time.Now().Add(40*24*time.Hour), everyBoxLive)
-			if (collected != nil) != (ending != "deleted") {
-				t.Fatalf("collect = %v, want an error only when the delete fails", collected)
-			}
-			err := <-saved
-			if err == nil && !st.has(p.chunk(hexID("c1"))) {
-				t.Fatal("a save that uploaded c1 between the gc's index write and its deletes committed a snapshot whose c1 the gc deleted")
-			}
-			if !errors.Is(err, errIndexCollected) {
-				t.Errorf("save across the gc deletes = %v, want errIndexCollected", err)
-			}
-		})
+				_, collected := collector.collect(ctx, alice, GCOptions{DeleteBatch: 1000}, time.Now().Add(40*24*time.Hour), everyBoxLive)
+				if (collected != nil) != (ending != "deleted") {
+					t.Fatalf("collect = %v, want an error only when the delete fails", collected)
+				}
+				err := <-saved
+				if ending == "deleted" && st.has(p.chunk(hexID("c1"))) {
+					t.Fatal("the gc left the reuploaded c1 in the store")
+				}
+				if !errors.Is(err, errIndexCollected) {
+					t.Errorf("save across the gc deletes = %v, want errIndexCollected", err)
+				}
+				if kept, err := saver.kept(t.Context(), p); err != nil || len(kept) != 0 {
+					t.Errorf("snapshot history after the rejected first save = %v, %v, want empty", kept, err)
+				}
+			})
+		}
 	}
 }
 
