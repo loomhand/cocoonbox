@@ -19,7 +19,7 @@ const MAX_TERMINFO: usize = 256 << 10;
 /// Stream of frames sent back to the client.
 pub type ServerStream = ReceiverStream<Result<ExecServerFrame, Status>>;
 
-/// Starts the `start` frame's command through the toolhost and pumps both ways until it exits; a closed client or stop kills it.
+/// Starts the `start` frame's command through the toolhost and pumps both ways until it exits; a closed client or stop hangs it up.
 pub async fn relay(
     tools: &rpc::Client,
     mut inbound: Streaming<ExecClientFrame>,

@@ -163,7 +163,7 @@ impl Client {
         })
     }
 
-    /// Starts `command` as `user`, on a terminal when `tty` is `{term, rows, cols}`; the stream carries [`write_tagged`] frames, and closing it kills the command.
+    /// Starts `command` as `user`, on a terminal when `tty` is `{term, rows, cols}`; the stream carries [`write_tagged`] frames, and closing it hangs up the command.
     pub async fn exec(&self, command: &str, tty: Option<Value>) -> Result<Stream, String> {
         let mut args = json!({"command": command});
         args["tty"] = tty.unwrap_or(Value::Null);

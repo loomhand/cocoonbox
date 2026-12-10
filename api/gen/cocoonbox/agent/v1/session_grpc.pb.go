@@ -46,7 +46,8 @@ type SessionClient interface {
 	// Exec runs a command as the desktop user and carries its stdin, stdout and
 	// stderr. The first client frame must be `start`. `eof`, or the client
 	// half-closing the stream, closes the command's stdin. The last server frame
-	// is `exit_code`. Cancelling the stream kills the command's process group.
+	// is `exit_code`. Cancelling the stream hangs up the command's process group,
+	// then kills it.
 	// Owner only.
 	Exec(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ExecClientFrame, ExecServerFrame], error)
 }
@@ -153,7 +154,8 @@ type SessionServer interface {
 	// Exec runs a command as the desktop user and carries its stdin, stdout and
 	// stderr. The first client frame must be `start`. `eof`, or the client
 	// half-closing the stream, closes the command's stdin. The last server frame
-	// is `exit_code`. Cancelling the stream kills the command's process group.
+	// is `exit_code`. Cancelling the stream hangs up the command's process group,
+	// then kills it.
 	// Owner only.
 	Exec(grpc.BidiStreamingServer[ExecClientFrame, ExecServerFrame]) error
 	mustEmbedUnimplementedSessionServer()
