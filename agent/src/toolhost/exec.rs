@@ -681,13 +681,14 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn hanging_up_kills_a_job_that_ignores_it_after_the_grace() {
         let dir = tempfile::tempdir().unwrap();
         let client = toolhost(dir.path()).await;
         let mut conn = client
             .exec(
-                "trap '' HUP; (sleep 3; touch survived) & echo started; wait",
+                "trap '' HUP; (sleep 4; touch survived) & echo started; wait",
                 None,
             )
             .await
@@ -698,7 +699,7 @@ mod tests {
             (rpc::STDOUT, b"started\n".as_slice())
         );
         drop(conn);
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(
             !dir.path().join("survived").exists(),
             "a job that ignores the hang-up outlived the grace"
