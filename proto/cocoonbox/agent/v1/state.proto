@@ -19,8 +19,8 @@ service State {
   // Upload writes the listed chunks and the manifest through presigned URLs.
   rpc Upload(UploadRequest) returns (stream TransferProgress);
   // Save is Plan and Upload in one call: the agent offers each chunk it cuts
-  // that the last upload did not hold, the api answers with a put or as held,
-  // and after the plan's pages the agent writes the manifest last.
+  // that the last upload or restore did not hold, the api answers with a put
+  // or as held, and after the plan's pages the agent writes the manifest last.
   rpc Save(stream SaveRequest) returns (stream SaveResponse);
   // Restore replaces the user state with the given manifest. The first message
   // carries the key and the manifest; later messages carry pages of chunk URLs.
@@ -95,7 +95,8 @@ message SaveRequest {
 }
 
 message SaveResponse {
-  // Cut chunks the last upload did not hold, each waiting for a put or held.
+  // Cut chunks the last upload or restore did not hold, each waiting for a put
+  // or held.
   repeated ChunkRef offers = 1;
   // A page of the plan, as PlanPages sends it.
   PlanResponse plan = 2;

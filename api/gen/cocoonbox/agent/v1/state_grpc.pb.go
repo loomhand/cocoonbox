@@ -46,8 +46,8 @@ type StateClient interface {
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TransferProgress], error)
 	// Save is Plan and Upload in one call: the agent offers each chunk it cuts
-	// that the last upload did not hold, the api answers with a put or as held,
-	// and after the plan's pages the agent writes the manifest last.
+	// that the last upload or restore did not hold, the api answers with a put
+	// or as held, and after the plan's pages the agent writes the manifest last.
 	Save(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SaveRequest, SaveResponse], error)
 	// Restore replaces the user state with the given manifest. The first message
 	// carries the key and the manifest; later messages carry pages of chunk URLs.
@@ -172,8 +172,8 @@ type StateServer interface {
 	// Upload writes the listed chunks and the manifest through presigned URLs.
 	Upload(*UploadRequest, grpc.ServerStreamingServer[TransferProgress]) error
 	// Save is Plan and Upload in one call: the agent offers each chunk it cuts
-	// that the last upload did not hold, the api answers with a put or as held,
-	// and after the plan's pages the agent writes the manifest last.
+	// that the last upload or restore did not hold, the api answers with a put
+	// or as held, and after the plan's pages the agent writes the manifest last.
 	Save(grpc.BidiStreamingServer[SaveRequest, SaveResponse]) error
 	// Restore replaces the user state with the given manifest. The first message
 	// carries the key and the manifest; later messages carry pages of chunk URLs.

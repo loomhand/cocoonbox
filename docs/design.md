@@ -2074,7 +2074,7 @@ Sweep (per user, after the prune):
    - The index goes first. A crash after it leaves only unindexed objects: a save that needs one uploads it again, and the next sweep deletes the rest.
    - The reverse order would leave index entries for deleted chunks, and a save would skip uploading a chunk that is gone.
    - The deletes stay under the lock: once the lock is released, a save may upload a chunk from the garbage set again, and a late delete would remove it.
-   - The second generation move fails the commit of a save that read the index during the deletes, since that save may have uploaded a garbage chunk again just before its delete. It runs even after a failed or canceled delete, bounded by 1 min of its own. A crash before it, or a move that fails its retries, leaves that window open; the pass then fails and logs.
+   - The second generation move fails the commit of a save that read the index during the deletes, since that save may have uploaded a garbage chunk again just before its delete. It runs even after a failed or canceled delete, bounded by 1 min of its own. A crash before it, or a move that fails its retries, leaves that window open; a failed move fails the pass, which logs it.
 
 Why it is safe against the agent's stamp reuse: the agent's known chunks are those of its last upload, which is the box's head, and the head is always kept. If they are ever ahead of the index, the existing heal applies (Upload refused, plan again without a parent, §22.5).
 
