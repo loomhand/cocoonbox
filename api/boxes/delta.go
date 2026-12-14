@@ -252,6 +252,7 @@ func (l *stateLayer) materialize(ctx context.Context, p statePath, key keyring.K
 func (l *stateLayer) compactManifest(ctx context.Context, p statePath, key keyring.Key, e timelineEntry, bases map[string]manifestParts) error {
 	base, ok := bases[e.Base]
 	if !ok {
+		clear(bases)
 		plain, err := l.manifestPlain(ctx, p, key, e.Base)
 		if err != nil {
 			return err

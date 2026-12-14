@@ -31,7 +31,7 @@ const (
 )
 
 var (
-	manifestLimit int64 = 256 << 20
+	manifestLimit int64 = 512 << 20
 
 	errBadPath = errors.New("invalid box path")
 
