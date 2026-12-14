@@ -36,6 +36,32 @@ import Testing
         #expect(await !until(seconds: 2) { mock.log().contains("mcp DELETE /cocoonbox.mcp/\(box)") })
     }
 
+    @Test func agentUsageAnswersFromARunningBoxAndWakesNone() async throws {
+        let mock = try await MockBoxProcess()
+        defer { mock.stop() }
+        let box = try await Self.running(mock.connection, try await mock.connection.createBox(name: "simtest").box.id)
+        let client = try await BridgeClient(mock, box: "simtest")
+        defer { client.close() }
+        let calls = { mock.log().components(separatedBy: "tool=agent_usage").count - 1 }
+        _ = try await client.tool("agent_usage")
+        #expect(calls() == 1, "\(mock.log())")
+
+        _ = try await mock.connection.hibernate(boxID: box)
+        #expect(await until(seconds: 10) { (try? await mock.connection.listBoxes())?.first { $0.id == box }?.state == .hibernated })
+        let open = try await client.tool("agent_usage")
+        #expect(open["isError"] as? Bool == true && ConnectTests.text(open) == "The box is hibernated. Call box_ensure to start it.", "\(open)")
+        client.close()
+
+        let fresh = try await BridgeClient(mock, box: "simtest")
+        defer { fresh.close() }
+        let unopened = try await fresh.tool("agent_usage")
+        #expect(unopened["isError"] as? Bool == true && ConnectTests.text(unopened) == "The box is hibernated. Call box_ensure to start it.", "\(unopened)")
+        #expect(calls() == 1 && !mock.log().contains("tool=box_ensure"), "\(mock.log())")
+
+        let woke = try await fresh.tool("list_dir", ["path": "/workspace"])
+        #expect(woke["isError"] as? Bool != true && mock.log().contains("tool=box_ensure"), "\(woke)")
+    }
+
     @Test func deletingABoxEndsItsShare() async throws {
         let mock = try await MockBoxProcess()
         defer { mock.stop() }
