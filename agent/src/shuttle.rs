@@ -36,7 +36,10 @@ impl Split {
 #[tonic::async_trait]
 impl Tools for Split {
     async fn run(&self, owner: &str, name: &str, args: Value) -> ToolOutput {
-        let shots = ToolhostShots(&self.toolhost);
+        let shots = ToolhostShots {
+            toolhost: &self.toolhost,
+            owner,
+        };
         let answer = match name {
             "desk" => {
                 let call = Call {
@@ -46,12 +49,14 @@ impl Tools for Split {
                 };
                 self.shuttle.desk(&call, DESK_DEADLINE).await
             }
-            "gui_plan" if args["flows"] != true => Ok(runs::plan(&self.shuttle, &shots, args)
-                .await
-                .unwrap_or_else(Output::error)),
+            "gui_plan" if args["flows"] != true => {
+                Ok(runs::plan(&self.shuttle, owner, &shots, args)
+                    .await
+                    .unwrap_or_else(Output::error))
+            }
             n if n == "script_run" || self.plugins.iter().any(|p| p == n) => {
                 Ok(
-                    runs::script(&self.shuttle, &shots, &self.workspace, name, args)
+                    runs::script(&self.shuttle, owner, &shots, &self.workspace, name, args)
                         .await
                         .unwrap_or_else(Output::error),
                 )
@@ -70,17 +75,20 @@ impl Tools for Split {
     }
 }
 
-/// The screenshots of runs on shuttle, which the toolhost takes and keeps as `user`.
-struct ToolhostShots<'a>(&'a Client);
+/// The screenshots of `owner`'s runs on shuttle, which the toolhost takes and keeps as `user`.
+struct ToolhostShots<'a> {
+    toolhost: &'a Client,
+    owner: &'a str,
+}
 
 impl Shots for ToolhostShots<'_> {
     async fn shot(&self, max_edge: Option<u32>, keep: bool) -> Result<Option<Shot>, String> {
         let call = Call {
-            agent_id: String::new(),
+            agent_id: self.owner.to_owned(),
             tool: "run_screenshot".to_owned(),
             args: json!({"max_edge": max_edge, "keep": keep}),
         };
-        let out = self.0.call(&call).await?;
+        let out = self.toolhost.call(&call).await?;
         if out.is_error {
             return Err(out.text);
         }
@@ -170,11 +178,19 @@ mod tests {
             out.text
         );
         assert_eq!(out.image.as_deref(), Some(&b"img"[..]));
-        assert_eq!(shuttle.recv().await.unwrap().tool, "demo_run");
+        let got = shuttle.recv().await.unwrap();
+        assert_eq!(
+            (got.agent_id.as_str(), got.tool.as_str()),
+            ("ag", "demo_run")
+        );
         let shot = toolhost.recv().await.unwrap();
         assert_eq!(
-            (shot.tool.as_str(), &shot.args["keep"]),
-            ("run_screenshot", &json!(true))
+            (
+                shot.agent_id.as_str(),
+                shot.tool.as_str(),
+                &shot.args["keep"]
+            ),
+            ("ag", "run_screenshot", &json!(true))
         );
 
         for (name, args, sent) in [

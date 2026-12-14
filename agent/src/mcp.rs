@@ -36,6 +36,7 @@ const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const FALLBACK_PROTOCOL: &str = "2025-06-18";
 const KEEPALIVE: Duration = Duration::from_secs(25);
 const MAX_REAP_PERIOD: Duration = Duration::from_secs(60);
+const MAX_CLIENT: usize = 32;
 const MAX_BODY: usize = 64 << 20;
 const DRIVER_ENDED: &str = "session has ended";
 const PREEMPTED: &str =
@@ -340,7 +341,7 @@ impl Mcp {
             }
         };
         let session = Arc::new(Session {
-            id: new_id("mcp"),
+            id: session_id(client),
             client: client.to_owned(),
             guest,
             record,
@@ -1097,6 +1098,21 @@ fn drives_desktop(name: &str, args: &Value) -> bool {
     }
 }
 
+fn session_id(client: &str) -> String {
+    let name: String = client
+        .chars()
+        .take(MAX_CLIENT)
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() || c == '_' => c,
+            _ => '-',
+        })
+        .collect();
+    if name.is_empty() {
+        return new_id("mcp");
+    }
+    new_id(&format!("mcp-{name}"))
+}
+
 /// The client of a session other than `s` that drives the desktop at `now`.
 fn other_driver(
     sessions: &HashMap<String, Arc<Session>>,
@@ -1183,6 +1199,23 @@ mod tests {
             write: true,
             user: None,
         }
+    }
+
+    #[test]
+    fn a_session_id_names_its_client_between_mcp_and_a_nonce() {
+        let long = "é".repeat(40);
+        for (client, prefix) in [
+            ("claude-code", "mcp-claude-code"),
+            ("My Client/1.0", "mcp-My-Client-1-0"),
+            ("run_3", "mcp-run_3"),
+            ("", "mcp"),
+            (&long, &format!("mcp-{}", "-".repeat(MAX_CLIENT))),
+        ] {
+            let id = session_id(client);
+            let (named, nonce) = id.rsplit_once('-').unwrap();
+            assert_eq!((named, nonce.len()), (prefix, 32), "{id}");
+        }
+        assert_ne!(session_id("a"), session_id("a"));
     }
 
     #[tokio::test]
