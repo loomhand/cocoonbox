@@ -41,7 +41,7 @@ const (
 	maxInstructions = 2048
 	maxAnswer       = 32 << 20
 	acceptBoth      = "application/json, " + mcpwire.EventStream
-	unifiedHead     = "These tools run on the user's cocoonbox, a cloud computer, not on this machine. box_* tools manage the user's boxes; the other tools act on the box their box argument names, else the default box, and wake it when it sleeps."
+	unifiedHead     = "These tools run on the user's cocoonbox, a cloud computer, not on this machine. box_* tools manage the user's boxes; the other tools act on the box their box argument names, else the default box, and wake it when it sleeps, except agent_usage."
 	boxArgument     = `{"type":"string","description":"The box's name or id, as box_list lists them; without it, the default box."}`
 
 	errStillStarting toolError = "The box is still starting; call the tool again in a few seconds."

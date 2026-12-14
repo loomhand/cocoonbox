@@ -169,7 +169,15 @@ mod tests {
                     && !["desk_", "model_", "safety_"]
                         .iter()
                         .any(|p| n.starts_with(p))
-                    && !["gui_plan", "script_run", "desk", "screenshot", "status"].contains(n),
+                    && ![
+                        "gui_plan",
+                        "script_run",
+                        "desk",
+                        "screenshot",
+                        "status",
+                        "usage",
+                    ]
+                    .contains(n),
                 "{n} collides with shuttle"
             );
         }

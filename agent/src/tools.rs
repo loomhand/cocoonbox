@@ -695,7 +695,7 @@ fn agent_usage_tool() -> ToolSpec {
     ToolSpec {
         name: Cow::Borrowed("agent_usage"),
         description: Cow::Borrowed(
-            "Show the tokens the coding agents in the box, Claude Code and Codex, used per day, model and project, with Codex's latest rate limits, and the calls to the desktop tools per tool and client, such as gui_plan and desk; shell, file and browser calls are not counted. It reads the agents' logs in the box when called. Only counts come back: a project shows as a hash, and no conversation, path or argument leaves the box.",
+            "Show the tokens the coding agents in the box, Claude Code and Codex, used per day, model and project, with Codex's latest rate limits, and the calls to the desktop tools per tool and client, such as gui_plan and desk_click. Shell, file and browser calls have no row of their own; the window checks the box makes for itself, such as after a shell call, show as desk_windows of the client toolhost. It is not the account's metered usage. It reads the agents' logs in the box when called. Only counts come back: a project shows as a hash, and no conversation, path or argument leaves the box.",
         ),
         parameters: json!({
             "type": "object",
