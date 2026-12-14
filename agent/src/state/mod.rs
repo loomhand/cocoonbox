@@ -25,7 +25,7 @@ use manifest::{Manifest, Packed};
 pub const TRANSFERS: usize = 32;
 
 const CHUNK_MAX: u32 = 4 << 20;
-const MANIFEST_LIMIT: u64 = 256 << 20;
+const MANIFEST_LIMIT: u64 = 512 << 20;
 const STORE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const STORE_READ_TIMEOUT: Duration = Duration::from_secs(180);
 const PREEMPT_WAIT: Duration = Duration::from_secs(5);
