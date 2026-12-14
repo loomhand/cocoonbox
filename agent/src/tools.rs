@@ -53,10 +53,10 @@ const LIST_HINT: &str = " For a few steps you can already place, such as opening
 const FILE_TOOLS: [&str; 5] = ["shell", "read_file", "write_file", "edit_file", "list_dir"];
 
 /// Remote tools that only read but stay out of a read-only share.
-const READS: [&str; 2] = ["browser_fetch", "browser_tabs"];
+const READS: [&str; 3] = ["browser_fetch", "browser_tabs", "agent_usage"];
 
 /// The display name of each remote tool; a plugin tool goes by its name.
-const TITLES: [(&str, &str); 19] = [
+const TITLES: [(&str, &str); 20] = [
     ("shell", "Run shell command"),
     ("read_file", "Read file"),
     ("write_file", "Write file"),
@@ -76,6 +76,7 @@ const TITLES: [(&str, &str); 19] = [
     ("browser_fetch", "Fetch web page"),
     ("browser_fill", "Fill web form"),
     ("browser_tabs", "List browser tabs"),
+    ("agent_usage", "Show agent token usage"),
 ];
 
 /// Tools of the main agent for a box of `automation`; a vision model adds a screenshot.
@@ -133,6 +134,7 @@ pub fn remote_tools(automation: Automation) -> Vec<ToolSpec> {
             fill_tool(),
             tabs_tool(),
             desk_tool(),
+            agent_usage_tool(),
         ]);
         with_scale(&mut tools);
         with_region(&mut tools);
@@ -686,6 +688,22 @@ fn tabs_tool() -> ToolSpec {
             "List the tabs the user has open in the box's Chrome, outside your own window: id, title, URL and which ones are in front. To act on one, such as a page a task refers to that is already open, pass its id, or \"active\" for the tab in front, as tab to browser_navigate, browser_snapshot, browser_click, browser_type or browser_read. Without tab those tools work in your own window and leave the user's tabs alone.",
         ),
         parameters: json!({"type": "object", "properties": {}}),
+    }
+}
+
+fn agent_usage_tool() -> ToolSpec {
+    ToolSpec {
+        name: Cow::Borrowed("agent_usage"),
+        description: Cow::Borrowed(
+            "Show the tokens the coding agents in the box, Claude Code and Codex, used per day, model and project, with Codex's latest rate limits, and the calls to the desktop tools per tool and client, such as gui_plan and desk; shell, file and browser calls are not counted. It reads the agents' logs in the box when called. Only counts come back: a project shows as a hash, and no conversation, path or argument leaves the box.",
+        ),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Today and the days before it, default 7"},
+                "tz_offset_min": {"type": "integer", "description": "The days' zone in minutes east of UTC, such as 480 for UTC+8; default 0"}
+            }
+        }),
     }
 }
 

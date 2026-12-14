@@ -40,6 +40,7 @@ const (
 	unifiedName      = "cocoonbox"
 	methodInitialize = "initialize"
 	toolsField       = "tools"
+	toolAgentUsage   = "agent_usage"
 )
 
 var notClientNameChar = regexp.MustCompile(`[^A-Za-z0-9._-]`)

@@ -98,6 +98,26 @@ func TestRootCallWakesTheSleepingDefaultBox(t *testing.T) {
 	}
 }
 
+func TestRootCallOfAgentUsageAnswersFromARunningBoxAndWakesNone(t *testing.T) {
+	const callUsage = `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"agent_usage","arguments":{"days":3},"_meta":{"progressToken":"tok"}}}`
+	for state, want := range map[controlv1.BoxState]string{
+		controlv1.BoxState_BOX_STATE_RUNNING:     shellAnswer + boxes.BoxID("alice"),
+		controlv1.BoxState_BOX_STATE_HIBERNATED:  string(errAsleep),
+		controlv1.BoxState_BOX_STATE_UNSPECIFIED: string(errAbsent),
+	} {
+		t.Run(state.String(), func(t *testing.T) {
+			srv, fake, _, _ := newUnifiedServer(t)
+			fake.setState("alice", state)
+			if text := callText(t, decode(t, serveRoot(srv, http.MethodPost, aliceToken, "s1", callUsage)).Result); text != want {
+				t.Errorf("answer = %q, want %q", text, want)
+			}
+			if slices.ContainsFunc(fake.recorded(), func(c fakeCall) bool { return c.method == "Ensure" }) {
+				t.Errorf("calls = %v, want no Ensure", fake.recorded())
+			}
+		})
+	}
+}
+
 func TestACallThatWokeABoxRestartedFromItsDiskSaysSoFirst(t *testing.T) {
 	for name, call := range map[string]string{
 		"answer": callShell,
