@@ -169,11 +169,25 @@ mod tests {
                     && !["desk_", "model_", "safety_"]
                         .iter()
                         .any(|p| n.starts_with(p))
-                    && !["gui_plan", "script_run", "desk", "screenshot", "status"].contains(n),
+                    && ![
+                        "gui_plan",
+                        "script_run",
+                        "desk",
+                        "screenshot",
+                        "status",
+                        "usage",
+                    ]
+                    .contains(n),
                 "{n} collides with shuttle"
             );
         }
-        let shuttle = ["desk", "gui_plan", "script_run", "screenshot"];
+        let shuttle = [
+            "desk",
+            "gui_plan",
+            "script_run",
+            "screenshot",
+            "agent_usage",
+        ];
         let sent = tools::remote_tools(Automation::Desk)
             .into_iter()
             .chain(tools::computer_tools(Automation::Desk))

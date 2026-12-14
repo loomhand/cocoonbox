@@ -4146,7 +4146,7 @@ async fn mcp_lists_the_desk_tools_and_serves_its_guide_as_a_resource() {
     let mut mcp = McpClient::connect(&h).await;
     let listed = mcp.rpc("tools/list", json!({})).await;
     let names = McpClient::tool_names(&listed);
-    for tool in ["desk", "browser_tabs", "script_run"] {
+    for tool in ["desk", "browser_tabs", "script_run", "agent_usage"] {
         assert!(names.contains(&tool.to_owned()), "{names:?}");
     }
     assert!(!names.contains(&"cua_route".to_owned()), "{names:?}");
@@ -4159,6 +4159,7 @@ async fn mcp_lists_the_desk_tools_and_serves_its_guide_as_a_resource() {
         "browser_read",
         "browser_fetch",
         "browser_tabs",
+        "agent_usage",
     ];
     for tool in listed["result"]["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();

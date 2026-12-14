@@ -1,4 +1,4 @@
-//! serve's tools: desk calls and runs go straight to shuttle, every other tool to the toolhost.
+//! serve's tools: desk calls, runs and agent usage go straight to shuttle, every other tool to the toolhost.
 
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ pub struct Split {
 }
 
 impl Split {
-    /// Sends desk calls, `script_run`, `gui_plan` and the `plugins` to `shuttle`, and the rest to `toolhost`.
+    /// Sends desk calls, `script_run`, `gui_plan`, `agent_usage` and the `plugins` to `shuttle`, and the rest to `toolhost`.
     pub fn new(
         shuttle: Client,
         toolhost: Client,
@@ -45,6 +45,14 @@ impl Tools for Split {
                 let call = Call {
                     agent_id: owner.to_owned(),
                     tool: format!("desk_{}", args["op"].as_str().unwrap_or_default()),
+                    args,
+                };
+                self.shuttle.desk(&call, DESK_DEADLINE).await
+            }
+            "agent_usage" => {
+                let call = Call {
+                    agent_id: owner.to_owned(),
+                    tool: "usage".to_owned(),
                     args,
                 };
                 self.shuttle.desk(&call, DESK_DEADLINE).await
@@ -129,6 +137,7 @@ mod tests {
             &crate::testing::endpoint(dir.path(), "desk.sock"),
             |c| match c.tool.as_str() {
                 "script_run" => Output::text(r#"{"duration_ms":1,"result":7}"#),
+                "usage" => Output::text(c.args["days"].to_string()),
                 _ => Output::text("{}"),
             },
         );
@@ -156,6 +165,11 @@ mod tests {
             (got.agent_id.as_str(), got.tool.as_str()),
             ("ag", "desk_windows")
         );
+
+        let out = split.run("ag", "agent_usage", json!({"days": 3})).await;
+        assert_eq!(out.text, "3");
+        let got = shuttle.recv().await.unwrap();
+        assert_eq!((got.agent_id.as_str(), got.tool.as_str()), ("ag", "usage"));
 
         let out = split
             .run("ag", "script_run", json!({"script": "s.mts"}))

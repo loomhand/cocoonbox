@@ -41,7 +41,7 @@ const (
 	maxInstructions = 2048
 	maxAnswer       = 32 << 20
 	acceptBoth      = "application/json, " + mcpwire.EventStream
-	unifiedHead     = "These tools run on the user's cocoonbox, a cloud computer, not on this machine. box_* tools manage the user's boxes; the other tools act on the box their box argument names, else the default box, and wake it when it sleeps."
+	unifiedHead     = "These tools run on the user's cocoonbox, a cloud computer, not on this machine. box_* tools manage the user's boxes; the other tools act on the box their box argument names, else the default box, and wake it when it sleeps, except agent_usage."
 	boxArgument     = `{"type":"string","description":"The box's name or id, as box_list lists them; without it, the default box."}`
 
 	errStillStarting toolError = "The box is still starting; call the tool again in a few seconds."
@@ -350,7 +350,7 @@ func (s *Server) callConnector(ctx context.Context, call *callParams) (any, *mcp
 	return out, nil
 }
 
-// callBox runs a box tool on the box its box argument names, else the session's default box; a box that is not running is woken first, within wakeBound.
+// callBox runs a box tool on the box its box argument names, else the session's default box; a box that is not running is woken first, within wakeBound, except for agent_usage.
 func (s *Server) callBox(ctx context.Context, w http.ResponseWriter, user string, sess *session, id jsontext.Value, body []byte, accept string, call *callParams) {
 	ref, body, err := takeBox(body, call)
 	if err != nil {
@@ -372,6 +372,13 @@ func (s *Server) callBox(ctx context.Context, w http.ResponseWriter, user string
 		if err != nil {
 			writeJSON(w, http.StatusOK, newResponse(id, failure(err), nil))
 		}
+		return
+	}
+	if call.Name == toolAgentUsage {
+		if _, stopped := s.runningBox(ctx, cmp.Or(box, ref)); stopped != nil {
+			err = stopped
+		}
+		writeJSON(w, http.StatusOK, newResponse(id, failure(err), nil))
 		return
 	}
 	var stream *eventStream
