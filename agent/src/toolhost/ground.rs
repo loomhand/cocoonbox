@@ -91,7 +91,7 @@ pub async fn act(
     };
     let k = act::scale(shuttle, owner, &a.session).await?;
     let start = Instant::now();
-    let located = scripts.locate(&a.target.description, press).await;
+    let located = scripts.locate(owner, &a.target.description, press).await;
     if press && let Err(e) = &located {
         return Ok(Output::error(format!(
             "the click on {:?} is unconfirmed and was not repeated: {e}; look at the screen before acting again",
@@ -169,7 +169,7 @@ pub async fn act(
         return not_found(shuttle, owner, out, &a, start).await;
     };
     let (cx, cy) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
-    if let Some(why) = label_of_field(shuttle, &a.target.description, text, cx, cy).await {
+    if let Some(why) = label_of_field(shuttle, owner, &a.target.description, text, cx, cy).await {
         out["ocr"]["refused"] = why.into();
         return not_found(shuttle, owner, out, &a, start).await;
     }
@@ -434,7 +434,11 @@ async fn titled(shuttle: &Client, owner: &str, words: &[Word], texts: &[String])
             .ok()
             .and_then(|o| serde_json::from_str::<Value>(&o.text).ok())
             .is_some_and(|t| t["title"] == true);
-        if title || at_point(shuttle, cx, cy).await.is_ok_and(|at| in_tab(&at)) {
+        if title
+            || at_point(shuttle, owner, cx, cy)
+                .await
+                .is_ok_and(|at| in_tab(&at))
+        {
             out.push(rect);
         }
     }
@@ -504,6 +508,7 @@ fn matches(words: &[Word], label: &str) -> Vec<[f64; 4]> {
 /// Why the match of `text` at (x, y) is a field's label, not the field the description names, if it is.
 async fn label_of_field(
     shuttle: &Client,
+    owner: &str,
     description: &str,
     text: &str,
     x: f64,
@@ -518,7 +523,7 @@ async fn label_of_field(
     if !FIELD_WORDS.iter().any(|w| words.contains(w)) {
         return None;
     }
-    let at = at_point(shuttle, x, y).await.ok()?;
+    let at = at_point(shuttle, owner, x, y).await.ok()?;
     let found = at.get("found").filter(|f| !f.is_null())?;
     let role = found["role"].as_str().unwrap_or_default();
     TEXT_ROLES.contains(&role).then(|| {
@@ -530,9 +535,9 @@ async fn label_of_field(
 }
 
 /// The element of the focused window at the screen point (x, y), as the `at` op answers.
-async fn at_point(shuttle: &Client, x: f64, y: f64) -> Result<Value, String> {
+async fn at_point(shuttle: &Client, owner: &str, x: f64, y: f64) -> Result<Value, String> {
     let args = json!({"x": x.round() as i32, "y": y.round() as i32});
-    let out = ask(shuttle, "", "desk_at", args).await?;
+    let out = ask(shuttle, owner, "desk_at", args).await?;
     serde_json::from_str(&out.text).map_err(|e| format!("at: {e}"))
 }
 

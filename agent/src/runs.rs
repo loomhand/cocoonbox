@@ -69,9 +69,10 @@ impl Script {
     }
 }
 
-/// `script_run`, or plugin tool `tool`, on shuttle.
+/// `script_run`, or plugin tool `tool`, on shuttle for agent `owner`.
 pub async fn script(
     shuttle: &Client,
+    owner: &str,
     shots: &impl Shots,
     workspace: &Path,
     tool: &str,
@@ -80,26 +81,37 @@ pub async fn script(
     let a: RunArgs = rpc::parse(args)?;
     let script = Script::of(a.code, a.script, workspace)?;
     let params = Value::Object(a.params.unwrap_or_default());
-    let report = run_report(shuttle, tool, script, params, timeout_of(a.timeout_s)).await?;
+    let timeout = timeout_of(a.timeout_s);
+    let report = run_report(shuttle, owner, tool, script, params, timeout).await?;
     finish_run(report, a.screenshot, a.max_edge, shots).await
 }
 
-/// `gui_plan` on shuttle; the saved-flows listing is the caller's.
-pub async fn plan(shuttle: &Client, shots: &impl Shots, args: Value) -> Result<Output, String> {
+/// `gui_plan` on shuttle for agent `owner`; the saved-flows listing is the caller's.
+pub async fn plan(
+    shuttle: &Client,
+    owner: &str,
+    shots: &impl Shots,
+    args: Value,
+) -> Result<Output, String> {
     let a: PlanArgs = rpc::parse(args)?;
     let steps = a.params.get("steps").cloned().unwrap_or_default();
-    let report = plan_report(shuttle, Value::Object(a.params), timeout_of(a.timeout_s)).await?;
+    let timeout = timeout_of(a.timeout_s);
+    let report = plan_report(shuttle, owner, Value::Object(a.params), timeout).await?;
     finish_plan(report, &steps, a.screenshot, a.max_edge, shots).await
 }
 
-/// The report of shuttle's plan executor with `params`: the plan's result only.
+/// The report of shuttle's plan executor with `params` for agent `owner`: the plan's result only.
 pub async fn plan_report(
     shuttle: &Client,
+    owner: &str,
     mut params: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
     params["timeout_s"] = timeout.as_secs().into();
-    report(relay(shuttle, "gui_plan", params, timeout).await?, true)
+    report(
+        relay(shuttle, owner, "gui_plan", params, timeout).await?,
+        true,
+    )
 }
 
 /// A run's report as compact JSON, with a kept screenshot unless turned off; an error in the report is an error result.
@@ -177,6 +189,7 @@ fn timeout_of(timeout_s: Option<u64>) -> Duration {
 
 async fn run_report(
     shuttle: &Client,
+    owner: &str,
     tool: &str,
     script: Script,
     params: Value,
@@ -193,17 +206,18 @@ async fn run_report(
         }
     }
     args["params"] = params;
-    report(relay(shuttle, tool, args, timeout).await?, false)
+    report(relay(shuttle, owner, tool, args, timeout).await?, false)
 }
 
 async fn relay(
     shuttle: &Client,
+    owner: &str,
     tool: &str,
     args: Value,
     timeout: Duration,
 ) -> Result<Output, String> {
     let call = Call {
-        agent_id: String::new(),
+        agent_id: owner.to_owned(),
         tool: tool.to_owned(),
         args,
     };
@@ -315,7 +329,7 @@ mod tests {
             }
         });
         let shuttle = Client::new(socket);
-        let run = |args| script(&shuttle, &NoScreen, dir.path(), "script_run", args);
+        let run = |args| script(&shuttle, "ag", &NoScreen, dir.path(), "script_run", args);
 
         let out = run(json!({"code": "fail", "screenshot": false, "timeout_s": 500}))
             .await
@@ -342,6 +356,7 @@ mod tests {
 
         let out = plan(
             &shuttle,
+            "ag",
             &NoScreen,
             json!({"steps": [{"app": "x"}], "screenshot": false}),
         )
@@ -359,6 +374,7 @@ mod tests {
         );
         let out = plan(
             &shuttle,
+            "ag",
             &NoScreen,
             json!({"case": "fail", "screenshot": false}),
         )
@@ -369,7 +385,7 @@ mod tests {
             out.is_error && body["error"]["kind"] == "exception",
             "{body}"
         );
-        let out = plan(&shuttle, &NoScreen, json!({"case": "fail"}))
+        let out = plan(&shuttle, "ag", &NoScreen, json!({"case": "fail"}))
             .await
             .unwrap();
         let body: Value = serde_json::from_str(&out.text).unwrap();

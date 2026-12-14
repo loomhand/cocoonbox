@@ -831,7 +831,9 @@ fn fake_shuttle(path: &Path, calls: Log) {
                         "session has ended; Call start_session with session '{session}' to start it again, or use a new session label"
                     ))
                 }
-                "gui_plan" => Output::text(json!({"ok": true}).to_string()),
+                "gui_plan" => {
+                    Output::text(json!({"ok": true, "caller": call.agent_id}).to_string())
+                }
                 "desk_look" => Output {
                     image_b64: Some(PNG.into()),
                     ..Output::text("screenshot")
@@ -4318,7 +4320,29 @@ async fn mcp_gui_plan_keeps_a_static_description_and_lists_saved_flows_on_reques
         .call("gui_plan", json!({"steps": [{"app": "mousepad"}]}))
         .await;
     assert_eq!(out["isError"], false, "{out}");
-    assert_eq!(out["content"][0]["text"], r#"{"ok":true}"#, "{out}");
+    let report: Value = serde_json::from_str(mcp_text(&out)).unwrap();
+    assert_eq!(report["ok"], true, "{out}");
+}
+
+#[tokio::test]
+async fn each_mcp_session_runs_its_plans_under_its_own_id_that_names_its_client() {
+    let h = Harness::with_desk(Vec::new()).await;
+    let mut sessions = [McpClient::connect(&h).await, McpClient::connect(&h).await];
+    let mut callers = Vec::new();
+    for i in [0, 1, 0] {
+        let out = sessions[i]
+            .call("gui_plan", json!({"steps": [{"app": "mousepad"}]}))
+            .await;
+        let text = mcp_text(&out).lines().next().unwrap().to_owned();
+        let report: Value = serde_json::from_str(&text).unwrap();
+        callers.push(report["caller"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(callers[0], callers[2], "a session changed its id");
+    assert_ne!(callers[0], callers[1], "two sessions share an id");
+    assert!(
+        callers.iter().all(|c| c.starts_with("mcp-test-client-")),
+        "{callers:?}"
+    );
 }
 
 #[tokio::test]

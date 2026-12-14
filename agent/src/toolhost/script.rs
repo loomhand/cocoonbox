@@ -28,10 +28,10 @@ impl Scripts {
         Self { dir, shuttle }
     }
 
-    /// The plan executor's resolve of `target` in the focused window, pressed by action when `press`; its result.
-    pub async fn locate(&self, target: &str, press: bool) -> Result<Value, String> {
+    /// The plan executor's resolve of `target` in the focused window for agent `owner`, pressed by action when `press`; its result.
+    pub async fn locate(&self, owner: &str, target: &str, press: bool) -> Result<Value, String> {
         let params = json!({"locate": {"target": target, "press": press}});
-        let mut report = runs::plan_report(&self.shuttle, params, LOCATE_TIMEOUT).await?;
+        let mut report = runs::plan_report(&self.shuttle, owner, params, LOCATE_TIMEOUT).await?;
         if let Some(error) = report.get("error") {
             return Err(format!("locate: {error}"));
         }
@@ -41,18 +41,23 @@ impl Scripts {
     /// Rebuilds the flow index with the plan executor after the library sync changed flows.
     pub async fn reindex(&self) -> Result<Output, String> {
         let _index = super::flows::INDEX_LOCK.lock().await;
-        let report =
-            runs::plan_report(&self.shuttle, json!({"reindex": true}), REINDEX_TIMEOUT).await?;
+        let params = json!({"reindex": true});
+        let report = runs::plan_report(&self.shuttle, "toolhost", params, REINDEX_TIMEOUT).await?;
         if let Some(error) = report.get("error") {
             return Err(format!("reindex flows: {error}"));
         }
         Ok(Output::text(report["result"].to_string()))
     }
 
-    /// One screenshot of shuttle's screen, its long edge at most `max_edge`; with `keep`, also kept as a file.
-    pub async fn shot(&self, max_edge: Option<u32>, keep: bool) -> Result<Option<Shot>, String> {
+    /// One screenshot of shuttle's screen for agent `owner`, its long edge at most `max_edge`; with `keep`, also kept as a file.
+    pub async fn shot(
+        &self,
+        owner: &str,
+        max_edge: Option<u32>,
+        keep: bool,
+    ) -> Result<Option<Shot>, String> {
         let call = Call {
-            agent_id: "toolhost".to_owned(),
+            agent_id: owner.to_owned(),
             tool: "desk_look".to_owned(),
             args: json!({"max_edge": max_edge}),
         };

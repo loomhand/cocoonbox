@@ -201,7 +201,7 @@ impl Host {
             "computer_act" if !self.android => {
                 act::run(shuttle, &self.browser, &call.agent_id, call.args).await
             }
-            "run_screenshot" => self.run_screenshot(&call.args).await,
+            "run_screenshot" => self.run_screenshot(&call.agent_id, &call.args).await,
             _ => {
                 let Some(tool) = shuttle_tool(&call.tool) else {
                     return Err(call);
@@ -213,12 +213,12 @@ impl Host {
     }
 
     /// A screenshot for a shuttle run: the image, and with `keep` the kept file's path as the text.
-    async fn run_screenshot(&self, args: &Value) -> Result<Output, String> {
+    async fn run_screenshot(&self, owner: &str, args: &Value) -> Result<Output, String> {
         let max_edge = args["max_edge"]
             .as_u64()
             .and_then(|e| u32::try_from(e).ok());
         let keep = args["keep"].as_bool().unwrap_or(false);
-        let shot = self.scripts.shot(max_edge, keep).await?;
+        let shot = self.scripts.shot(owner, max_edge, keep).await?;
         Ok(shot.map_or_else(Output::default, |s| Output {
             text: s.path.map(|p| p.display().to_string()).unwrap_or_default(),
             image_b64: Some(s.image_b64),
