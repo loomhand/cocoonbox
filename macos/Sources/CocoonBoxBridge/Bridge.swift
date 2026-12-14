@@ -185,13 +185,15 @@ public actor Bridge {
         }
     }
 
-    // callOn sends one box-tool call to box, on a new session once when the old one expired or the edge lost the agent.
+    // callOn sends one box-tool call to box, on a new session once when the old one expired or the edge lost the agent; agent_usage wakes no box.
     private func callOn(_ box: String, _ params: [String: Any], _ progress: Any?) async throws -> [String: Any] {
         link?.report(box: box)
+        let quiet = params["name"] as? String == "agent_usage"
         var retried = false
         while true {
             do {
-                return try await call(try await readyBox(box, progress: progress), "tools/call", params)
+                if quiet, sessions[box] == nil, let stopped = try await stopped(box) { throw stopped }
+                return try await call(try await readyBox(box, progress: progress, running: quiet), "tools/call", params)
             } catch MCPUpstream.Failure.sessionExpired where !retried {
                 sessions[box] = nil
             } catch MCPUpstream.Failure.http(let status) where !retried && (status == 502 || status == 503) {
@@ -380,11 +382,8 @@ public actor Bridge {
     }
 
     private func wakeAndOpen(_ box: String, progress: Any?) async throws -> MCPUpstream {
-        let status = try await status(box)
-        if status["state"] as? String != "running" {
-            guard wake else {
-                throw ToolFailure("The box is \(status["state"] as? String ?? "absent"). Call box_ensure to start it.")
-            }
+        if let stopped = try await stopped(box) {
+            guard wake else { throw stopped }
             var params: [String: Any] = ["name": "box_ensure", "arguments": ["box": box, "wait": true]]
             if let progress { params["_meta"] = ["progressToken": progress] }
             let answer = try await call(try await openControl(), "tools/call", params)
@@ -393,6 +392,12 @@ public actor Bridge {
             }
         }
         return try await openBox(box)
+    }
+
+    // stopped returns the refusal of a call that may not wake box, nil when the box runs.
+    private func stopped(_ box: String) async throws -> ToolFailure? {
+        let state = try await status(box)["state"] as? String
+        return state == "running" ? nil : ToolFailure("The box is \(state ?? "absent"). Call box_ensure to start it.")
     }
 
     private func openBox(_ box: String) async throws -> MCPUpstream {

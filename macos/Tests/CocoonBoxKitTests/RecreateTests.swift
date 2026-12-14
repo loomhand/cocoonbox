@@ -36,6 +36,32 @@ import Testing
         #expect(await !until(seconds: 2) { mock.log().contains("mcp DELETE /cocoonbox.mcp/\(box)") })
     }
 
+    @Test func agentUsageAnswersFromARunningBoxAndWakesNone() async throws {
+        let mock = try await MockBoxProcess()
+        defer { mock.stop() }
+        let box = try await Self.running(mock.connection, try await mock.connection.createBox(name: "simtest").box.id)
+        let client = try await BridgeClient(mock, box: "simtest")
+        defer { client.close() }
+        let calls = { mock.log().components(separatedBy: "tool=agent_usage").count - 1 }
+        let answer = try await client.tool("agent_usage")
+        #expect(answer["isError"] as? Bool != true && ConnectTests.text(answer) == #"{"days":7,"agents":{}}"#, "\(answer)")
+
+        try await Self.hibernate(mock.connection, box)
+        let open = try await client.tool("agent_usage")
+        #expect(open["isError"] as? Bool == true && ConnectTests.text(open) == "The box is hibernated. Call box_ensure to start it.", "\(open)")
+        client.close()
+
+        try await Self.hibernate(mock.connection, box)
+        let fresh = try await BridgeClient(mock, box: "simtest")
+        defer { fresh.close() }
+        let unopened = try await fresh.tool("agent_usage")
+        #expect(unopened["isError"] as? Bool == true && ConnectTests.text(unopened) == "The box is hibernated. Call box_ensure to start it.", "\(unopened)")
+        #expect(calls() == 1 && !mock.log().contains("tool=box_ensure"), "\(mock.log())")
+
+        let woke = try await fresh.tool("list_dir", ["path": "/workspace"])
+        #expect(woke["isError"] as? Bool != true && mock.log().contains("tool=box_ensure"), "\(woke)")
+    }
+
     @Test func deletingABoxEndsItsShare() async throws {
         let mock = try await MockBoxProcess()
         defer { mock.stop() }
@@ -55,6 +81,11 @@ import Testing
     static func running(_ connection: BoxConnection, _ id: String) async throws -> String {
         #expect(await until(seconds: 10) { (try? await connection.listBoxes())?.first { $0.id == id }?.state == .running })
         return id
+    }
+
+    static func hibernate(_ connection: BoxConnection, _ id: String) async throws {
+        _ = try await connection.hibernate(boxID: id)
+        #expect(await until(seconds: 10) { (try? await connection.listBoxes())?.first { $0.id == id }?.state == .hibernated })
     }
 
     static func delete(_ connection: BoxConnection, _ id: String) async throws {

@@ -915,6 +915,8 @@ actor MockWorld {
             text = "wrote \(args["path"] as? String ?? "")"
         case "list_dir":
             text = "notes.md"
+        case "agent_usage":
+            text = #"{"days":7,"agents":{}}"#
         case "screenshot", "computer_state":
             text = "1280x800 PNG"
             image = screen?.snapshotPNG()
