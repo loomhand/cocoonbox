@@ -513,7 +513,6 @@ mod tests {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    /// Waits until the shell sleeps at its `<pid>pid=` prompt: bash misses a SIGHUP that comes just before it sleeps.
     #[cfg(unix)]
     async fn idle_shell(conn: &mut rpc::Stream) {
         let out = until(conn, "pid=").await;
