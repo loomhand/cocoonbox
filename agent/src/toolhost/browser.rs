@@ -285,8 +285,7 @@ const CHOOSE_JS: &str = r#"((ref, text) => {
   if (!opt) throw new Error(`no option of ${ref} is "${text}"; its options: ${opts.map((o) => o.label).filter(Boolean).join(', ')}`);
   el.scrollIntoView({ block: 'center' });
   el.focus();
-  if (el.multiple) opt.selected = true;
-  else Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, opt.value);
+  opt.selected = true;
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return opt.label;
@@ -2948,7 +2947,8 @@ pub(super) mod tests {
             "http://127.0.0.1:{}/",
             page_server(
                 "<!doctype html><title>order</title><form><label>Customer <input name=c></label><label>Item <select name=item>\
-                 <option></option><option>lamp</option><option value=dk>desk</option><option disabled>sofa</option><optgroup label=gone disabled><option>rug</option></optgroup></select></label></form>",
+                 <option></option><option value=dk disabled>old desk</option><option>lamp</option><option value=dk>desk</option><option disabled>sofa</option><optgroup label=gone disabled><option>rug</option></optgroup></select></label></form><output id=o></output>\
+                 <script>document.forms[0].item.onchange = (e) => { o.textContent = 'picked ' + e.target.selectedOptions[0].label }</script>",
             )
             .await
         );
@@ -2965,7 +2965,7 @@ pub(super) mod tests {
                 .await
                 .unwrap();
             assert!(
-                snap.contains("combobox \"Item lamp desk sofa rug\" [ref=e2]"),
+                snap.contains("combobox \"Item old desk lamp desk sofa rug\" [ref=e2]"),
                 "{snap}"
             );
             assert_eq!(snap.contains(r#" options="lamp | desk""#), plans, "{snap}");
@@ -2984,6 +2984,8 @@ pub(super) mod tests {
                 }
                 let snap = b.run("a", "browser_snapshot", json!({})).await.unwrap();
                 assert!(snap.contains(r#"[ref=e2] value="dk" options="#), "{snap}");
+                let shown = b.run("a", "browser_read", json!({})).await.unwrap();
+                assert!(shown.contains("picked desk"), "{shown}");
                 let err = b
                     .run("a", "browser_type", json!({"ref": "e2", "text": "sofa"}))
                     .await
