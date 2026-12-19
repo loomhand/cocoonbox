@@ -1,10 +1,10 @@
 #!/bin/bash
 # Pins the shuttle archive (desk daemon and runtime) and installs it; sourced by the desk and Android provisioning, or run as
 # `shuttle.sh fetch DIR` to download it into DIR (image/desk/vendor for a cut). SHUTTLE_ARCH (x64 or arm64) overrides the machine's architecture.
-SHUTTLE_VERSION=v0.1.67
+SHUTTLE_VERSION=v0.1.69
 case ${SHUTTLE_ARCH:-$(uname -m)} in
-aarch64 | arm64) SHUTTLE_ARCH=arm64 SHUTTLE_SHA256=c67b9500f355758b2dd307a54abf2f701966d36ed320d73bef744cb20bac0413 ;;
-*) SHUTTLE_ARCH=x64 SHUTTLE_SHA256=03f39a532f1d97b8d2eb822c332bc46d8f42ccafc3ec8b35e3fcc16a388aa229 ;;
+aarch64 | arm64) SHUTTLE_ARCH=arm64 SHUTTLE_SHA256=43c265688b0f934b400469369c149ba9c3b4f4a15635e746c0b3d06f4991118f ;;
+*) SHUTTLE_ARCH=x64 SHUTTLE_SHA256=0e21cf4b81229d93631873fb63a36ac30b745caf21c58d844c8484f80150f4c6 ;;
 esac
 SHUTTLE_TARBALL="shuttle-${SHUTTLE_VERSION}-linux-${SHUTTLE_ARCH}.tar.gz"
 SHUTTLE_URL="https://github.com/loomhand/shuttle/releases/download/${SHUTTLE_VERSION}/${SHUTTLE_TARBALL}"
