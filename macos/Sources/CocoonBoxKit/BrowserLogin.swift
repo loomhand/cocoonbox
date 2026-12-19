@@ -29,6 +29,7 @@ public struct BrowserLogin: Sendable {
     public static let appClient = "cocoonbox-app"
     static let authorizePath = "/cb/oauth/authorize"
     static let maxDeviceName = 64
+    static let retiredSuffix = ".retired"
 
     public let endpoint: Endpoint
     public let client: String
@@ -76,6 +77,19 @@ public struct BrowserLogin: Sendable {
     public static func revoke(token: String, endpoint: Endpoint, client: String) async throws {
         let (_, status) = try await post(try await ServerRoutes.discover(endpoint).revoke, ["token": token, "client_id": client])
         guard status == 200 else { throw Failure.revoke(status) }
+    }
+
+    // retire keeps a signed-out device token until revokeRetired has ended it at the server.
+    public static func retire(token: String, endpoint: Endpoint, service: String = Keychain.service) throws {
+        try Keychain.setToken(token, for: endpoint, service: service + retiredSuffix)
+    }
+
+    // revokeRetired revokes the token retire kept for endpoint; one the server did not answer for stays for the next call.
+    public static func revokeRetired(endpoint: Endpoint, client: String, service: String = Keychain.service) async throws {
+        let service = service + retiredSuffix
+        guard let token = Keychain.token(for: endpoint, service: service) else { return }
+        try await revoke(token: token, endpoint: endpoint, client: client)
+        if Keychain.token(for: endpoint, service: service) == token { Keychain.deleteToken(for: endpoint, service: service) }
     }
 
     // hostName is this Mac's name as the consent page and the Devices list show it.

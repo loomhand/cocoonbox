@@ -24,6 +24,25 @@ import Testing
         #expect(log.contains("revoked=mock-token"))
     }
 
+    @Test func aSignedOutTokenIsKeptUntilTheServerHasRevokedIt() async throws {
+        let service = "\(Keychain.service).\(UUID().uuidString)"
+        try BrowserLogin.retire(token: "mock-token", endpoint: Self.unreachable, service: service)
+        for _ in 0..<2 {
+            await #expect(throws: (any Error).self) {
+                try await BrowserLogin.revokeRetired(endpoint: Self.unreachable, client: BrowserLogin.appClient, service: service)
+            }
+        }
+        #expect(Keychain.token(for: Self.unreachable, service: service) == nil)
+
+        let mock = try await MockBoxProcess()
+        defer { mock.stop() }
+        try BrowserLogin.retire(token: "mock-token", endpoint: mock.endpoint, service: service)
+        for _ in 0..<2 {
+            try await BrowserLogin.revokeRetired(endpoint: mock.endpoint, client: BrowserLogin.appClient, service: service)
+        }
+        #expect(mock.log().components(separatedBy: "revoked=mock-token").count == 2)
+    }
+
     @Test func aDeniedSignInEndsWithTheConsoleReason() async throws {
         let failure = await Self.failure { url in
             let query = Self.query(url)

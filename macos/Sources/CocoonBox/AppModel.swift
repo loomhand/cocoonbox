@@ -100,6 +100,11 @@ final class AppModel {
     var busyWarning: BusyWarning?
     var pluginSetup: PluginSetup?
     @ObservationIgnored var attachTasks: [String: Task<Void, Never>] = [:]
+    // offloadFollower follows every running box but the selected one, whose events the agent side reads.
+    @ObservationIgnored private lazy var offloadFollower = OffloadFollower(connect: { [weak self] in
+        guard let self, let endpoint = Endpoint(url: self.endpointURL), let token = Keychain.token(for: endpoint) else { throw OffloadError.failed("sign in first") }
+        return try BoxConnection(endpoint: endpoint, token: token)
+    }, onUpdate: { [weak self] in self?.notifyOffload($0) })
     @ObservationIgnored var computerActions = 0
     @ObservationIgnored private var loadedTranscripts: Set<String> = []
     @ObservationIgnored private var restoredLocal = false
@@ -116,6 +121,7 @@ final class AppModel {
     @ObservationIgnored private var agentGeneration = UUID()
     @ObservationIgnored private var operationTask: Task<Void, Never>?
     @ObservationIgnored private var settleTask: Task<Void, Never>?
+    @ObservationIgnored private var restoreTask: Task<Void, Never>?
 
     init() {
         endpointURL = ProcessInfo.processInfo.environment["CB_ENDPOINT"] ?? Endpoint.configuredURL ?? ""
@@ -240,6 +246,7 @@ final class AppModel {
         Task {
             do {
                 let session = try await LocalAgentSession.start(kind, target: target, boxID: box.id)
+                guard connection != nil else { return session.close(immediately: true) }
                 add([session])
                 selectedAgentID = Self.selectionID(session)
                 Perf.mark("local_agent", "started \(kind.rawValue)")
@@ -249,7 +256,7 @@ final class AppModel {
         }
     }
 
-    // restoreLocal reopens the session file's local agents once per launch; one that fails stays in failedLocal.
+    // restoreLocal reopens the session file's local agents once per launch and sign-in; one that fails stays in failedLocal.
     private func restoreLocal() {
         guard !restoredLocal, let box, let base = localTarget(box.id) else { return }
         restoredLocal = true
@@ -258,13 +265,14 @@ final class AppModel {
             if !boxes.contains(where: { $0.id == record.boxID }) { record.boxID = box.id }
             return record
         }
-        Task {
+        restoreTask = Task {
             let (sessions, failed) = await LocalAgentStore.reopen(records) { record in
                 let target = MCPTarget(bridge: base.bridge, box: record.boxID, endpoint: base.endpoint, token: base.token, socket: base.socket)
                 let session = try await LocalAgentSession.start(record.kind, target: target, boxID: record.boxID, restoring: record)
                 Perf.mark("local_agent", "reopened \(record.kind.rawValue)")
                 return session
             }
+            guard !Task.isCancelled else { return sessions.forEach { $0.close(immediately: true) } }
             for record in failed {
                 Perf.mark("local_agent", "reopen failed \(record.kind.rawValue)")
                 lastError = "reopen local agent: \(record.failure ?? "")"
@@ -325,6 +333,17 @@ final class AppModel {
     func closeAllLocal() {
         localAgents.forEach { $0.close(immediately: true) }
         localAgents = []
+    }
+
+    // suspendLocal closes the local agents, which hold the app's token, and keeps them to reopen after the next sign-in.
+    private func suspendLocal() {
+        restoreTask?.cancel()
+        persistLocal()
+        pendingLocal = localAgents.map(\.record) + failedLocal + pendingLocal
+        failedLocal = []
+        localCalls = [:]
+        closeAllLocal()
+        restoredLocal = false
     }
 
     func closeLocal(_ session: LocalAgentSession) {
@@ -505,6 +524,7 @@ final class AppModel {
         Perf.mark("keychain_read_done")
         guard let endpoint = Endpoint(url: endpointURL), let token else {
             showSignIn = true
+            revokeRetired()
             return
         }
         connect(endpoint: endpoint, token: token)
@@ -562,20 +582,43 @@ final class AppModel {
         browserSignIn?.cancel()
     }
 
+    // signOut ends everything that holds the app's token: the connection, the local agents and the box terminals.
     func signOut() {
+        suspendLocal()
+        boxCLISheet = nil
+        for key in Set(attachTasks.keys).union(boxTerminals.keys) { closeOffloadTerminal(key) }
+        offloads = []
+        offloadActivity = [:]
         if let endpoint = Endpoint(url: endpointURL) {
             if UserDefaults.standard.bool(forKey: Self.browserTokenKey(endpoint)), let token = Keychain.token(for: endpoint) {
-                Task { try? await BrowserLogin.revoke(token: token, endpoint: endpoint, client: BrowserLogin.appClient) }
+                do {
+                    try BrowserLogin.retire(token: token, endpoint: endpoint)
+                } catch {
+                    report("sign out", error)
+                }
             }
             UserDefaults.standard.removeObject(forKey: Self.browserTokenKey(endpoint))
             Keychain.deleteToken(for: endpoint)
         }
+        revokeRetired()
         disconnect()
         boxes = []
         selectedBoxID = nil
         clearBox()
         connectors = []
         showSignIn = true
+    }
+
+    // revokeRetired tries again at each launch, sign-in and sign-out until the server has revoked the signed-out token.
+    private func revokeRetired() {
+        guard let endpoint = Endpoint(url: endpointURL) else { return }
+        Task {
+            do {
+                try await BrowserLogin.revokeRetired(endpoint: endpoint, client: BrowserLogin.appClient)
+            } catch {
+                Perf.mark("revoke_failed", "\(error)")
+            }
+        }
     }
 
     // browserTokenKey marks that the app's token for endpoint is a device token it got through the browser, which sign-out revokes.
@@ -589,6 +632,7 @@ final class AppModel {
             let connection = try BoxConnection(endpoint: endpoint, token: token)
             self.connection = connection
             Perf.mark("connect", endpoint.url)
+            revokeRetired()
             boxesTask = Task {
                 await connection.watchBoxes(
                     onBoxes: { list, offered in await self.received(boxes: list, offered: offered) },
@@ -609,6 +653,7 @@ final class AppModel {
         boxesLive = false
         connection?.close()
         connection = nil
+        followOffloads()
     }
 
     // received takes a list from Boxes.Watch; the first one of a connection also loads the offloads and connectors.
@@ -660,7 +705,10 @@ final class AppModel {
 
     // apply reselects when the selected box is gone: the box created again under its name, else the newest running, else the first.
     private func apply(boxes list: [Box]) {
-        defer { restoreLocal() }
+        defer {
+            restoreLocal()
+            followOffloads()
+        }
         let wasRunning = boxRunning
         let renewed = Box.renewed(from: boxes, in: list)
         boxes = list
@@ -685,6 +733,7 @@ final class AppModel {
             boxes.append(newBox)
         }
         if newBox.id == selectedBoxID { followSelected(wasRunning: wasRunning) }
+        followOffloads()
     }
 
     private func followSelected(wasRunning: Bool) {
@@ -705,6 +754,7 @@ final class AppModel {
         selectedAgentID = selectedLocal.map(Self.selectionID) ?? selectedOffload.map { Self.selectionID(offload: $0.repo) }
         Perf.mark("box_select", "\(id) \(box?.name ?? "-") \(box?.state ?? .unspecified)")
         if boxRunning { startAgentSide() }
+        followOffloads()
     }
 
     private func clearBox() {
@@ -887,6 +937,10 @@ final class AppModel {
             current.state = event.boxState
             apply(box: current)
         }
+    }
+
+    private func followOffloads() {
+        offloadFollower.follow(connection == nil ? [] : Set(boxes.filter { $0.state == .running && $0.id != selectedBoxID }.map(\.id)))
     }
 
     private func startAgentSide() {
