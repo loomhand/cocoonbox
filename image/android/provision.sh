@@ -197,7 +197,7 @@ enable_units() {
 	systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1
 	systemctl is-active -q docker.service && { echo "docker is running in the template" >&2; exit 1; }
 	systemctl mask dnscrypt-proxy.socket dnscrypt-proxy.service dnscrypt-proxy-resolvconf.service redsocks.service >/dev/null 2>&1
-	systemctl enable cocoonbox-android.path cocoonbox-android-proxy.socket cocoonbox-session.service cocoonbox-vault.path cocoonbox-vault.service cocoonbox-github-git.path cocoonbox-github-git.service shuttle.service >/dev/null
+	systemctl enable cocoonbox-android.path cocoonbox-session.service cocoonbox-vault.path cocoonbox-vault.service cocoonbox-github-git.path cocoonbox-github-git.service shuttle.service >/dev/null
 }
 
 setup_packages
