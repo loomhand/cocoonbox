@@ -219,7 +219,7 @@ enum Autopilot {
         case "offloads":
             await model.refreshOffloads()
             let rows = model.offloads.map { "\(OffloadRow.repoName($0))/\(OffloadRow.place(model, $0))/\(OffloadRow.status(model, $0))/\(OffloadRow.since(model, $0, now: Date()))" }
-            Perf.mark("offloads_rows", "label=\(arg) rows=\(rows.joined(separator: ",")) selected=\(model.selectedOffload.map(OffloadRow.repoName) ?? "-") terminal=\(model.selectedOffload.map { model.boxTerminals[$0.repo] != nil } ?? false)")
+            Perf.mark("offloads_rows", "label=\(arg) rows=\(rows.joined(separator: ",")) selected=\(model.selectedOffload.map(OffloadRow.repoName) ?? "-") terminal=\(model.selectedOffload.map { model.boxTerminals[$0.id] != nil } ?? false)")
         case "select-offload":
             await until(30) { model.offloads.contains { arg.isEmpty || OffloadRow.repoName($0) == arg } }
             model.selectedAgentID = model.offloads.first { arg.isEmpty || OffloadRow.repoName($0) == arg }.map { AppModel.selectionID(offload: $0.repo) }

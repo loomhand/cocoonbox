@@ -93,7 +93,7 @@ final class AppModel {
     var capsule = CapsuleBrowser()
     // offloads is the offloads in flight, from the records on this Mac, oldest first.
     var offloads: [OffloadRecord] = []
-    // offloadActivity is each repo key's box CLI status and last activity, from `offload status` and offload events.
+    // offloadActivity is each offload id's box CLI status and last activity, from `offload status` and offload events.
     var offloadActivity: [String: OffloadActivity] = [:]
     var boxTerminals: [String: RemoteTerminal] = [:]
     var boxCLISheet: BoxCLISheet?

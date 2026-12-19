@@ -71,7 +71,7 @@ struct OffloadRow: View {
     // status is the box CLI's status in words; a box that is not running cannot report one.
     static func status(_ model: AppModel, _ record: OffloadRecord) -> String {
         if let box = model.boxes.first(where: { $0.id == record.box }), box.state != .running { return "box \(StateBadge.label(box.state).lowercased())" }
-        switch model.offloadActivity[record.repo]?.status {
+        switch model.offloadActivity[record.id]?.status {
         case "working": return "working"
         case "idle": return "idle"
         case "waiting_for_user": return "waiting for you"
@@ -82,7 +82,7 @@ struct OffloadRow: View {
     }
 
     static func since(_ model: AppModel, _ record: OffloadRecord, now: Date) -> String {
-        ago(model.offloadActivity[record.repo]?.at ?? Date(timeIntervalSince1970: Double(record.startedAtMs) / 1000), now: now)
+        ago(model.offloadActivity[record.id]?.at ?? Date(timeIntervalSince1970: Double(record.startedAtMs) / 1000), now: now)
     }
 
     static func color(_ status: String) -> Color {
@@ -125,7 +125,7 @@ struct OffloadPane: View {
             Divider()
             HelpLine(record: record)
             Divider()
-            if let terminal = model.boxTerminals[record.repo] {
+            if let terminal = model.boxTerminals[record.id] {
                 ZStack(alignment: .bottom) {
                     LocalAgentTerminal(session: terminal)
                         .id(ObjectIdentifier(terminal))
@@ -139,10 +139,10 @@ struct OffloadPane: View {
             } else {
                 ProgressView("Attaching to the box CLI…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .task(id: record.repo) { model.openOffloadTerminal(record) }
+                    .task(id: record.id) { model.openOffloadTerminal(record) }
             }
         }
-        .task(id: record.repo) { await model.refreshOffloads() }
+        .task(id: record.id) { await model.refreshOffloads() }
     }
 }
 

@@ -66,14 +66,14 @@ extension AppModel {
     // refreshOffloads rereads the records and asks each running box with one for its box CLI sessions; a hibernated box is not woken.
     func refreshOffloads() async {
         offloads = Self.offloadStore.records()
-        for key in boxTerminals.keys where !offloads.contains(where: { $0.repo == key }) { closeOffloadTerminal(key) }
+        for key in boxTerminals.keys where !offloads.contains(where: { $0.id == key }) { closeOffloadTerminal(key) }
         for boxID in Set(offloads.map(\.box)) where boxes.first(where: { $0.id == boxID })?.state == .running {
             guard let packer = try? await packer(for: boxID, wake: false) else { continue }
             let sessions = (try? await packer.status()) ?? []
             packer.connection.close()
             for session in sessions where offloads.contains(where: { $0.repo == session.repo && $0.id == session.offloadID }) {
-                let at = session.activityMs > 0 ? Date(timeIntervalSince1970: Double(session.activityMs) / 1000) : offloadActivity[session.repo]?.at
-                offloadActivity[session.repo] = OffloadActivity(status: session.status, at: at)
+                let at = session.activityMs > 0 ? Date(timeIntervalSince1970: Double(session.activityMs) / 1000) : offloadActivity[session.offloadID]?.at
+                offloadActivity[session.offloadID] = OffloadActivity(status: session.status, at: at)
             }
         }
         Perf.mark("offloads", "rows=\(offloads.count)")
@@ -81,12 +81,12 @@ extension AppModel {
 
     // openOffloadTerminal attaches to the box CLI's tmux session of an offload (D9).
     func openOffloadTerminal(_ record: OffloadRecord) {
-        guard boxTerminals[record.repo] == nil else { return }
-        boxTerminals[record.repo] = attach("tmux attach -t \(record.tmux)", box: record.box, key: record.repo)
+        guard boxTerminals[record.id] == nil else { return }
+        boxTerminals[record.id] = attach("tmux attach -t \(record.tmux)", box: record.box, key: record.id)
     }
 
     func reattach(_ record: OffloadRecord) {
-        closeOffloadTerminal(record.repo)
+        closeOffloadTerminal(record.id)
         openOffloadTerminal(record)
     }
 
@@ -180,9 +180,9 @@ extension AppModel {
 
     // notifyOffload records a box CLI session's status and notifies a question, work ready to bring back, or a stopped agent; an offload that a newer one of its repo replaced is ignored.
     func notifyOffload(_ update: Cocoonbox_Agent_V1_OffloadUpdate) {
-        if !offloads.contains(where: { $0.id == update.offloadID }) { offloads = Self.offloadStore.records() }
+        offloads = Self.offloadStore.records()
         guard offloads.first(where: { $0.repo == update.repo })?.id ?? update.offloadID == update.offloadID else { return }
-        offloadActivity[update.repo] = OffloadActivity(status: update.status.verbName, at: Date())
+        offloadActivity[update.offloadID] = OffloadActivity(status: update.status.verbName, at: Date())
         Perf.mark("offload_event", "repo=\(update.repo) entry=\(update.entry) seq=\(update.seq) status=\(update.status)")
         let text: String? = switch update.entry {
         case .question: "The box agent working on \(update.name) has a question."
