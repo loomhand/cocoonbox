@@ -20,6 +20,7 @@ struct AuthCheck: ServerInterceptor {
             guard let box, await world.box(box)?.id == box else {
                 throw MockWorld.noBox
             }
+            if context.descriptor.method == "Events" { print("events box=\(box)") }
         }
         return try await next(request, context)
     }
@@ -334,6 +335,7 @@ struct SessionService: Cocoonbox_Agent_V1_Session.SimpleServiceProtocol {
             var commandLine: String?
             for await line in commands { commandLine = line }
             guard let commandLine else { return try await group.waitForAll() }
+            if commandLine == "mock-question" { await world.postQuestion(name: "demo") }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
             process.arguments = ["-c", commandLine]

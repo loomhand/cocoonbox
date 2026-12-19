@@ -516,6 +516,13 @@ actor MockWorld {
         }
     }
 
+    func postQuestion(name: String) {
+        publish(.offload(.with {
+            $0.name = name
+            $0.entry = .question
+        }))
+    }
+
     func createAgent(name: String) -> Agent {
         var agent = Agent()
         agent.id = Self.id("ag-", 8)
