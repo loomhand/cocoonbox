@@ -256,6 +256,9 @@ final class MCPServer: Sendable {
             ]
         case "tools/list":
             result = ["tools": Self.profile(for: box.image).tools]
+        case "resources/read":
+            guard let uri = params["uri"] as? String, uri == "cocoonbox://desk/AGENTS.md" else { return .rpcError(id, -32602, "unknown resource") }
+            result = ["contents": [["uri": uri, "text": "Desk guide"]]]
         case "tools/call":
             guard sessions.withLock({ $0.contains(sessionID) }) else {
                 return HTTPResponse(status: 404, reason: "Not Found")

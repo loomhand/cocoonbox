@@ -171,12 +171,12 @@ public actor Bridge {
             return reply(id, ToolFailure("Could not reach cocoonbox: \(error)").result)
         }
         do {
-            relay(id, try await callOn(box, params, progress))
+            relay(id, try await callOn(box, "tools/call", params, progress))
         } catch let refusal where Self.refuses(refusal) {
             do {
                 let next = try await follow(box, explicit: ref?.hasPrefix("cb-") == true)
                 guard next != box else { return reply(id, Self.result(of: refusal, box: box)) }
-                relay(id, try await callOn(next, params, progress))
+                relay(id, try await callOn(next, "tools/call", params, progress))
             } catch {
                 reply(id, Self.result(of: error, box: box))
             }
@@ -185,15 +185,15 @@ public actor Bridge {
         }
     }
 
-    // callOn sends one box-tool call to box, on a new session once when the old one expired or the edge lost the agent; agent_usage wakes no box.
-    private func callOn(_ box: String, _ params: [String: Any], _ progress: Any?) async throws -> [String: Any] {
-        link?.report(box: box)
-        let quiet = params["name"] as? String == "agent_usage"
+    // callOn retries a tool call or resource read once on a new session when the old one expired or the edge lost the agent.
+    private func callOn(_ box: String, _ method: String, _ params: [String: Any], _ progress: Any? = nil) async throws -> [String: Any] {
+        if method == "tools/call" { link?.report(box: box) }
+        let quiet = method == "tools/call" && params["name"] as? String == "agent_usage"
         var retried = false
         while true {
             do {
                 if quiet, sessions[box] == nil, let stopped = try await stopped(box) { throw stopped }
-                return try await call(try await readyBox(box, progress: progress, running: quiet), "tools/call", params)
+                return try await call(try await readyBox(box, progress: progress, running: quiet), method, params)
             } catch MCPUpstream.Failure.sessionExpired where !retried {
                 sessions[box] = nil
             } catch MCPUpstream.Failure.http(let status) where !retried && (status == 502 || status == 503) {
@@ -232,12 +232,7 @@ public actor Bridge {
     private func readResource(_ id: Any, _ params: [String: Any]) async {
         do {
             let box = try await target(nil)
-            do {
-                relay(id, try await call(try await readyBox(box, progress: nil), "resources/read", params))
-            } catch MCPUpstream.Failure.sessionExpired {
-                sessions[box] = nil
-                relay(id, try await call(try await readyBox(box, progress: nil), "resources/read", params))
-            }
+            relay(id, try await callOn(box, "resources/read", params))
         } catch let failure as ToolFailure {
             let text = (failure.result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "\(failure.result)"
             send(["jsonrpc": "2.0", "id": id, "error": ["code": -32603, "message": text]])
