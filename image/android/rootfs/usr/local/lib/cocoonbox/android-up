@@ -23,5 +23,5 @@ for _ in $(seq 600); do
 	[ "$(adb -s "$S" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
 	sleep 0.5
 done
-adb -s "$S" shell settings put global http_proxy "$PROXY"
+docker exec redroid /system/bin/settings put global http_proxy "$PROXY"
 systemctl start cocoonbox-remoteview.service
