@@ -225,6 +225,10 @@ import Testing
             #expect(findings.map(\.check) == ["other-box"])
         }
         #expect(box.store.record(key)?.box == "cb-other")
+        await #expect(throws: OffloadError.self) {
+            _ = try await box.offloader(cli: "/nonexistent/cocoonbox").offload(OffloadRequest(directory: repo, kind: .claude, handover: Self.handover, yes: true))
+        }
+        #expect(box.store.record(key)?.box == "cb-other", "a failed transfer dropped the first box's record")
     }
 
     @Test func aSignedOutBoxCLIBlocksWithNothingChanged() async throws {

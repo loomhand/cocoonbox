@@ -37,13 +37,9 @@ btrfs -q subvolume delete "$TOP/new" >/dev/null 2>&1 || true
 btrfs -q subvolume delete "$TOP/old" >/dev/null 2>&1 || true
 if btrfs -q subvolume create "$TOP/new" &&
 	tar -C "$TOP/new" --numeric-owner --xattrs --xattrs-include='*' -xpf "$DIR/data.tar"; then
-	if umount "$DATA" && mv "$TOP/data" "$TOP/old" && mv "$TOP/new" "$TOP/data" && mount --bind "$TOP/data" "$DATA"; then
-		if echo "$sum" > "$STAMP"; then
-			btrfs -q subvolume delete "$TOP/old" >/dev/null 2>&1 || true
-			log "applied data.tar $sum"
-		else
-			log "applied data.tar $sum, but writing its stamp failed; the old /data stays until the next apply"
-		fi
+	if umount "$DATA" && mv "$TOP/data" "$TOP/old" && mv "$TOP/new" "$TOP/data" && mount --bind "$TOP/data" "$DATA" && echo "$sum" > "$STAMP"; then
+		btrfs -q subvolume delete "$TOP/old" >/dev/null 2>&1 || true
+		log "applied data.tar $sum"
 	else
 		failed=1
 		log "swap to data.tar $sum failed; /data stays"

@@ -142,7 +142,8 @@ public struct Offloader: Sendable {
             throw OffloadError.refused([Finding(check: "git", outcome: .block, detail: "\(request.directory.path) is not in a git repository")])
         }
         let key = repo.key
-        if let held = store.record(key), held.box != box.id {
+        let held = store.record(key).flatMap { $0.box == box.id ? nil : $0 }
+        if let held {
             findings.append(Finding(check: "other-box", outcome: .warn, detail: "\(held.boxName) still holds this repo's last offload; bring it back first, since a new one replaces its record here"))
         }
         let stage = try store.directory(key)
@@ -212,7 +213,7 @@ public struct Offloader: Sendable {
             if sending, !rejected {
                 throw OffloadError.sendBroke("the connection broke while the box took the task (\(BoxConnection.describe(error))); check `cocoonbox offload status`, then offload again or bring it back")
             }
-            store.remove(key)
+            if let held { try? store.save(held) } else { store.remove(key) }
             refs.forEach { ref in _ = try? repo.git("update-ref", "-d", ref) }
             throw error
         }
