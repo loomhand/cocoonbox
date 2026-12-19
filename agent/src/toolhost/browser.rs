@@ -249,8 +249,23 @@ const FOCUS_JS: &str = r#"((ref, clear) => {
   const el = window.__cbRefs && window.__cbRefs.get(ref);
   if (!el || !el.isConnected || !el.ownerDocument.defaultView) throw new Error(`unknown or stale ref ${ref}; take a new browser_snapshot`);
   if (el.disabled || el.matches(':disabled')) throw new Error(`${ref} is disabled`);
+  const focused = () => {
+    let a = document.activeElement;
+    for (;;) {
+      const inner = (a && a.shadowRoot && a.shadowRoot.activeElement) || (a && a.contentDocument && a.contentDocument.activeElement);
+      if (!inner) return a;
+      a = inner;
+    }
+  };
+  const before = focused();
+  let took = false;
+  el.addEventListener('focus', () => { took = true; }, { once: true });
   el.scrollIntoView({ block: 'center' });
   el.focus();
+  const now = focused();
+  if (!took && now === before && el.getRootNode().activeElement !== el && !el.contains(now) && !(el.isContentEditable && now && now.contains(el))) {
+    throw new Error(`${ref} does not take the focus, so nothing was typed; use the ref of the text field itself`);
+  }
   if (clear) {
     if (typeof el.select === 'function') el.select();
     else el.ownerDocument.execCommand('selectAll');
@@ -258,7 +273,7 @@ const FOCUS_JS: &str = r#"((ref, clear) => {
   return true;
 })"#;
 
-const FIELD_JS: &str = r#"(() => {
+const FIELD_JS: &str = r#"((mask) => {
   if (!document.hasFocus()) return '';
   let el = document.activeElement;
   for (;;) {
@@ -268,9 +283,11 @@ const FIELD_JS: &str = r#"(() => {
     el = el.contentDocument.activeElement;
   }
   if (!el || el.disabled || el.readOnly) return 'other';
-  if (el.isContentEditable || el.tagName === 'TEXTAREA') return 'field';
-  return el.tagName === 'INPUT' && ['text', 'tel', 'number', 'password'].includes(el.type) ? 'field' : 'other';
-})()"#;
+  const field = el.isContentEditable || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && ['text', 'tel', 'number', 'password'].includes(el.type));
+  if (!field) return 'other';
+  if (mask) el.style.setProperty('-webkit-text-security', 'disc', 'important');
+  return 'field';
+})"#;
 
 const CHOOSE_JS: &str = r#"((ref, text) => {
   const el = window.__cbRefs && window.__cbRefs.get(ref);
@@ -468,30 +485,31 @@ impl Browser {
         Ok(text_of(cdp.eval("location.origin").await?))
     }
 
-    /// Succeeds when the keyboard focus is in a web page's text field, or in a frame CDP cannot read; Chrome is not started for it.
-    pub async fn page_field(&self) -> Result<(), String> {
+    /// Checks that the keyboard focus is in a web page's text field, which shows dots from here on with `mask`; false when it is in a frame CDP cannot read. Chrome is not started for it.
+    pub async fn page_field(&self, mask: bool) -> Result<bool, String> {
         let _life = self.life.read().await;
         let targets = self.targets().await.map_err(|_| NO_PAGE_FOCUS.to_owned())?;
+        let field = format!("{FIELD_JS}({mask})");
         let mut frame = false;
         for t in targets.iter().filter(|t| t.is_web()) {
             let Ok(mut cdp) = Cdp::open(&t.ws_url).await else {
                 continue;
             };
-            match tokio::time::timeout(TAB_WAIT, cdp.eval(FIELD_JS))
+            match tokio::time::timeout(TAB_WAIT, cdp.eval(&field))
                 .await
                 .ok()
                 .and_then(Result::ok)
                 .as_ref()
                 .and_then(Value::as_str)
             {
-                Some("field") => return Ok(()),
+                Some("field") => return Ok(true),
                 Some("other") => return Err(NOT_A_FIELD.to_owned()),
                 Some("frame") => frame = true,
                 _ => {}
             }
         }
         if frame {
-            Ok(())
+            Ok(false)
         } else {
             Err(NO_PAGE_FOCUS.to_owned())
         }
@@ -2490,11 +2508,42 @@ pub(super) mod tests {
                 web_chrome(&targets).await,
                 false,
             );
-            let got = b.page_field().await.err().unwrap_or_default();
+            let got = b.page_field(true).await.err().unwrap_or_default();
             assert_eq!(got, want, "{targets:?}");
         }
         let idle = Browser::new("/nonexistent/chrome".into(), dir.path().into(), 1, false);
-        assert_eq!(idle.page_field().await.unwrap_err(), NO_PAGE_FOCUS);
+        assert_eq!(idle.page_field(true).await.unwrap_err(), NO_PAGE_FOCUS);
+    }
+
+    #[tokio::test]
+    async fn a_card_number_typed_into_a_page_field_shows_dots() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((bin, _chrome)) = headless_chrome(dir.path()) else {
+            return;
+        };
+        let url = format!(
+            "http://127.0.0.1:{}/",
+            page_server("<!doctype html><title>pay</title><input autofocus inputmode=numeric style='-webkit-text-security:none'>").await
+        );
+        let b = Browser::new(bin, dir.path().join("p"), free_port(), true);
+        b.run("a", "browser_navigate", json!({"url": url}))
+            .await
+            .unwrap();
+        let mut page = b.attach().await.unwrap();
+        page.call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled": true}),
+        )
+        .await
+        .unwrap();
+        page.eval("document.querySelector('input').focus()")
+            .await
+            .unwrap();
+        let shown = "getComputedStyle(document.querySelector('input')).webkitTextSecurity";
+        for (mask, want) in [(false, "none"), (true, "disc")] {
+            assert_eq!(b.page_field(mask).await, Ok(true));
+            assert_eq!(page.eval(shown).await.unwrap(), want);
+        }
     }
 
     #[tokio::test]
@@ -2506,8 +2555,8 @@ pub(super) mod tests {
         ])
         .await;
         let b = Browser::new("/nonexistent/chrome".into(), dir.path().into(), port, false);
-        let got = tokio::time::timeout(TAB_WAIT * 2, b.page_field()).await;
-        assert_eq!(got, Ok(Ok(())));
+        let got = tokio::time::timeout(TAB_WAIT * 2, b.page_field(true)).await;
+        assert_eq!(got, Ok(Ok(true)));
     }
 
     #[tokio::test]
@@ -2935,6 +2984,73 @@ pub(super) mod tests {
         let snap = b.run("a", "browser_snapshot", json!({})).await.unwrap();
         assert!(snap.contains("value=\"Ada\""), "{snap}");
         b.run("a", "browser_close", json!({})).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn typing_into_a_ref_that_takes_no_focus_types_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((bin, _chrome)) = headless_chrome(dir.path()) else {
+            return;
+        };
+        let url = format!(
+            "http://127.0.0.1:{}/",
+            page_server(
+                "<!doctype html><title>pay</title><input aria-label=Name><div role=textbox aria-label=Plain>plain</div>\
+                 <div role=textbox aria-label=Wrap><input aria-label=Inner></div><input aria-label=Search id=s>\
+                 <input aria-label=Popup id=p><div contenteditable role=textbox aria-label=Note>n</div><output id=o></output>\
+                 <script>s.onfocus = () => p.focus();\
+                 document.oninput = () => { o.textContent = [...document.querySelectorAll('input')].map((i) => i.value).join('/') }</script>",
+            )
+            .await
+        );
+        let b = Browser::new(bin, dir.path().join("p"), free_port(), true);
+        let snap = b
+            .run("a", "browser_navigate", json!({"url": url}))
+            .await
+            .unwrap();
+        let of = |name: &str| {
+            let line = snap
+                .lines()
+                .find(|l| l.contains(&format!("\"{name}")))
+                .unwrap_or_else(|| panic!("no {name}: {snap}"));
+            line.split("[ref=")
+                .nth(1)
+                .unwrap()
+                .split(']')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let enter = |name: &str, text: &str| json!({"ref": of(name), "text": text});
+        b.run("a", "browser_type", enter("Name", "Ada"))
+            .await
+            .unwrap();
+        let refused = format!(
+            "Error: {} does not take the focus, so nothing was typed; use the ref of the text field itself",
+            of("Plain")
+        );
+        assert_eq!(
+            b.run("a", "browser_type", enter("Plain", "Bob")).await,
+            Err(refused.clone())
+        );
+        let fill = json!({"fields": [{"ref": of("Plain"), "text": "Bob"}]});
+        assert_eq!(b.run("a", "browser_fill", fill).await, Err(refused));
+        for text in ["la", "lamp"] {
+            b.run("a", "browser_type", enter("Search", text))
+                .await
+                .unwrap();
+        }
+        b.run("a", "browser_type", enter("Note", "hi"))
+            .await
+            .unwrap();
+        b.run("a", "browser_type", enter("Note", "ho"))
+            .await
+            .unwrap();
+        let shown = b.run("a", "browser_read", json!({})).await.unwrap();
+        assert!(
+            shown.contains("Ada///lalamp") && shown.contains("hiho"),
+            "{shown}"
+        );
     }
 
     #[tokio::test]

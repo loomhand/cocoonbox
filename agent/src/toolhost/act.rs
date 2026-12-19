@@ -244,15 +244,19 @@ async fn type_from_file(
         }
         shot = clicked.image_b64;
     }
-    if let Err(e) = browser.page_field().await {
-        if shot.is_none() {
-            shot = look(shuttle, owner, &args["session"], &args["max_edge"]).await?;
+    let secret = matches!(field.as_str(), "number" | "cvc");
+    let masked = match browser.page_field(secret).await {
+        Ok(readable) => secret && readable,
+        Err(e) => {
+            if shot.is_none() {
+                shot = look(shuttle, owner, &args["session"], &args["max_edge"]).await?;
+            }
+            return Ok(Output {
+                image_b64: shot,
+                ..Output::error(e)
+            });
         }
-        return Ok(Output {
-            image_b64: shot,
-            ..Output::error(e)
-        });
-    }
+    };
     let typed = value.chars().count();
     let mut typing = json!({"action": "type", "text": value});
     carry(
@@ -267,6 +271,10 @@ async fn type_from_file(
         format!(
             "typing {field} failed: {}",
             out.text.replace(&value, "[card field]")
+        )
+    } else if masked {
+        format!(
+            "typed {typed} characters of {field}; the field now shows dots, so check on the screenshot only that it is filled"
         )
     } else {
         format!("typed {typed} characters of {field}; verify on the screenshot")
@@ -391,7 +399,7 @@ mod tests {
         assert!(!ok.is_error, "{}", ok.text);
         assert_eq!(
             ok.text,
-            "typed 16 characters of number; verify on the screenshot"
+            "typed 16 characters of number; the field now shows dots, so check on the screenshot only that it is filled"
         );
         assert_eq!(ok.secrets, [("number".to_owned(), PAN.to_owned())]);
         assert_eq!(
@@ -503,7 +511,7 @@ mod tests {
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(
             out.text,
-            "1. click: \"click\" done\n2. type_from_file: typed 3 characters of cvc; verify on the screenshot\n3. key: \"key\" done"
+            "1. click: \"click\" done\n2. type_from_file: typed 3 characters of cvc; the field now shows dots, so check on the screenshot only that it is filled\n3. key: \"key\" done"
         );
         assert_eq!(out.secrets, [("cvc".to_owned(), "321".to_owned())]);
         let calls = calls.lock().unwrap();

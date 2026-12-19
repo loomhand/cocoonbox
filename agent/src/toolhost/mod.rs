@@ -7,6 +7,7 @@ mod exec;
 pub(crate) mod files;
 pub(crate) mod flows;
 mod ground;
+mod names;
 pub mod rpc;
 mod script;
 mod shell;

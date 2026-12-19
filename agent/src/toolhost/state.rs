@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use super::names;
 use super::rpc::{self, Output, Stamp};
 use crate::sys;
 
@@ -99,6 +100,7 @@ struct WalkArgs {
 
 #[derive(Deserialize)]
 struct ReadArgs {
+    #[serde(deserialize_with = "names::path")]
     path: PathBuf,
     #[serde(default)]
     sqlite_backup: bool,
@@ -106,6 +108,7 @@ struct ReadArgs {
 
 #[derive(Deserialize)]
 struct WriteArgs {
+    #[serde(deserialize_with = "names::path")]
     path: PathBuf,
     mode: u32,
     mtime_ms: i64,
@@ -124,14 +127,17 @@ struct ApplyArgs {
 
 #[derive(Deserialize)]
 struct DirSpec {
+    #[serde(deserialize_with = "names::path")]
     path: PathBuf,
     mode: u32,
 }
 
 #[derive(Deserialize)]
 struct LinkSpec {
+    #[serde(deserialize_with = "names::path")]
     path: PathBuf,
-    target: String,
+    #[serde(deserialize_with = "names::path")]
+    target: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -232,7 +238,7 @@ pub async fn apply(args: Value) -> Result<String, String> {
                     .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
             }
             let _ = fs::remove_file(&l.path);
-            sys::symlink(Path::new(&l.target), &l.path)
+            sys::symlink(&l.target, &l.path)
                 .map_err(|e| format!("symlink {}: {e}", l.path.display()))?;
         }
         a.modes
@@ -413,26 +419,31 @@ fn swap_moves(a: &SwapArgs, trash: &Path) -> Result<usize, String> {
     let current = fs::read_dir(&a.root).map_err(|e| format!("list {}: {e}", a.root.display()))?;
     let mut removed = 0;
     for entry in current.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let file_name = entry.file_name();
+        let name = names::text(&file_name);
         let special = Some(&name) == staging_name.as_ref()
             || Some(&name) == trash_name.as_ref()
             || name.starts_with(TRASH_PREFIX);
         let unwalked =
             a.excludes.matches(&name) || entry.file_type().is_ok_and(|t| sys::is_dir_link(&t));
-        if special || unwalked || a.keep.contains(&name) || a.names.contains(&name) {
+        let kept =
+            a.keep.contains(&name) || a.keep.iter().any(|k| *k == file_name.to_string_lossy());
+        if special || unwalked || kept || a.names.contains(&name) {
             continue;
         }
-        move_entry(&entry.path(), &trash.join(&name))
+        move_entry(&entry.path(), &trash.join(&file_name))
             .map_err(|e| format!("move aside {name}: {e}"))?;
         removed += 1;
     }
     for name in a.names.iter().filter(|n| !n.starts_with(TRASH_PREFIX)) {
-        let target = a.root.join(name);
+        let native = names::native(name);
+        let target = a.root.join(&native);
         if fs::symlink_metadata(&target).is_ok() {
-            move_entry(&target, &trash.join(name))
+            move_entry(&target, &trash.join(&native))
                 .map_err(|e| format!("move aside {name}: {e}"))?;
         }
-        move_entry(&a.staging.join(name), &target).map_err(|e| format!("swap in {name}: {e}"))?;
+        move_entry(&a.staging.join(&native), &target)
+            .map_err(|e| format!("swap in {name}: {e}"))?;
     }
     Ok(removed)
 }
@@ -529,14 +540,13 @@ fn listed_paths(file: &Path, root: &Path) -> HashSet<String> {
 }
 
 fn walk_root(root: &Root, excludes: &Excludes, skip: &HashSet<String>, out: &mut Vec<Entry>) {
-    let mut stack = vec![String::new()];
-    while let Some(rel) = stack.pop() {
-        let dir = root.path.join(&rel);
+    let mut stack = vec![(root.path.clone(), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
         let Ok(read) = fs::read_dir(&dir) else {
             continue;
         };
         for child in read.flatten() {
-            let name = child.file_name().to_string_lossy().into_owned();
+            let name = names::text(&child.file_name());
             let path = if rel.is_empty() {
                 name
             } else {
@@ -558,12 +568,12 @@ fn walk_root(root: &Root, excludes: &Excludes, skip: &HashSet<String>, out: &mut
             } else if ft.is_symlink() {
                 let target = fs::read_link(&full)
                     .ok()
-                    .map(|t| t.to_string_lossy().into_owned());
+                    .map(|t| names::text(t.as_os_str()));
                 (Kind::Symlink, target)
-            } else if ft.is_dir() && child.file_name().to_str().is_some() {
-                stack.push(path.clone());
+            } else if ft.is_dir() {
+                stack.push((full.clone(), path.clone()));
                 (Kind::Dir, None)
-            } else if ft.is_file() || ft.is_dir() {
+            } else if ft.is_file() {
                 (Kind::File, None)
             } else {
                 continue;
@@ -871,7 +881,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn a_folder_whose_name_is_not_utf8_is_walked_as_a_file_so_the_save_lists_it_as_skipped() {
+    async fn names_that_are_not_utf8_are_walked_with_their_contents() {
         use std::os::unix::ffi::OsStrExt;
         let dir = tempfile::tempdir().unwrap();
         let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"\xce\xc4"));
@@ -883,7 +893,13 @@ mod tests {
         }))
         .await;
         let kinds: Vec<_> = entries.iter().map(|e| (e.path.as_str(), e.kind)).collect();
-        assert_eq!(kinds, [("\u{fffd}\u{fffd}", Kind::File)]);
+        assert_eq!(
+            kinds,
+            [
+                ("\u{10fece}\u{10fec4}", Kind::Dir),
+                ("\u{10fece}\u{10fec4}/a.txt", Kind::File)
+            ]
+        );
     }
 
     #[tokio::test]

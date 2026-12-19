@@ -114,6 +114,8 @@ const KEYS_HEAD: &str = "API keys: these shell env vars hold placeholders that t
 
 const LINK_RULE: &str = " LINK_ACCESS_TOKEN is the user's Stripe Link wallet; link-cli (`npx -y @stripe/link-cli`) reads it by itself. Never enter the user's own card or other payment details. Pay only with Link and only for a purchase the user asked for: create a spend request with a truthful `--context`, in single quotes so the shell keeps a `$5` amount, wait until the user approves it in the Link app or on the web, and read the one-time card only with `--output-file <path>` under /tmp. Never cat, read or print that file: give delegate_computer its path and have it fill each card field (number, exp, cvc) with computer_act type_from_file, only on the checkout the user asked for. Stripe's card fields sit in an iframe that browser_snapshot does not show: tell delegate_computer to find them with computer_state or a screenshot. The card file has no email: if the checkout asks for one, give delegate_computer the address to type. Never repeat a card number, CVC or other payment value seen on a screen, a page or a report: say only which fields are filled.";
 
+const ANDROID_LINK_RULE: &str = " LINK_ACCESS_TOKEN is the user's Stripe Link wallet. No tool of this box fills in a card, so never create a spend request with it: for a payment call request_take_over.";
+
 const CHECKPOINT: &str = "Elapsed {minutes} min. If the deliverable is not saved at its target path yet, save a complete first version now, then keep improving it and re-save after each improvement.";
 
 const CAP_REPORT: &str = "Stop here: you have used all {cap} steps, and tools are off. In a few short lines, report what is done, what remains, and where you are stuck.";
@@ -184,7 +186,7 @@ pub fn machine(info: &Value) -> Option<String> {
 }
 
 /// Renders the line that names the box's API keys from the records of [`KEYS_FILE`]; None without keys.
-pub fn keys(records: &str) -> Option<String> {
+pub fn keys(records: &str, automation: Automation) -> Option<String> {
     let keys: Vec<String> = records
         .lines()
         .filter_map(|record| {
@@ -210,7 +212,11 @@ pub fn keys(records: &str) -> Option<String> {
     let link = keys.iter().any(|k| k.starts_with("LINK_ACCESS_TOKEN "));
     (!keys.is_empty()).then(|| {
         let line = format!("{KEYS_HEAD}: {}.", keys.join("; "));
-        if link { line + LINK_RULE } else { line }
+        match (link, automation) {
+            (false, _) => line,
+            (true, Automation::Android) => line + ANDROID_LINK_RULE,
+            (true, _) => line + LINK_RULE,
+        }
     })
 }
 
@@ -347,22 +353,22 @@ mod tests {
             ODD=cbv_4;a.com;X-Key:%20k%3B%25{}\n\
             broken\n";
         assert_eq!(
-            keys(records).unwrap(),
+            keys(records, Automation::Desk).unwrap(),
             format!(
                 "{KEYS_HEAD}: ATTIO_API_KEY for api.attio.com, *.attio.com as Authorization: Bearer $ATTIO_API_KEY; \
                  SERP for serpapi.com as query ?api_key=$SERP; STRIPE for api.stripe.com as Authorization: Basic base64($STRIPE:); \
                  ODD for a.com as X-Key: k;%$ODD."
             )
         );
-        assert_eq!(keys(""), None);
-        assert_eq!(keys("broken\n"), None);
-        assert!(!keys(records).unwrap().contains("Link"));
+        assert_eq!(keys("", Automation::Desk), None);
+        assert_eq!(keys("broken\n", Automation::Desk), None);
+        assert!(!keys(records, Automation::Desk).unwrap().contains("Link"));
     }
 
     #[test]
     fn keys_line_with_link_adds_the_card_rule() {
-        let line =
-            keys("LINK_ACCESS_TOKEN=cbc_link;api.link.com;Authorization:%20Bearer%20{}\n").unwrap();
+        let record = "LINK_ACCESS_TOKEN=cbc_link;api.link.com;Authorization:%20Bearer%20{}\n";
+        let line = keys(record, Automation::Desk).unwrap();
         assert_eq!(
             line,
             format!(
@@ -370,6 +376,8 @@ mod tests {
             )
         );
         assert!(line.contains("--output-file") && line.contains("type_from_file"));
+        let android = keys(record, Automation::Android).unwrap();
+        assert!(android.ends_with(ANDROID_LINK_RULE) && !android.contains("type_from_file"));
     }
 
     #[test]

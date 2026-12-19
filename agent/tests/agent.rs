@@ -5525,6 +5525,59 @@ async fn state_round_trip_is_incremental_and_restores_files_and_agent_db() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn names_that_are_not_utf8_come_back_from_a_restore_and_an_older_snapshot_keeps_them() {
+    use std::os::unix::ffi::OsStrExt;
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    let odd = |name: &'static [u8]| std::ffi::OsStr::from_bytes(name);
+    let big = noise(1 << 20, 9);
+    let dir = h.workspace.join(odd(b"\xce\xc4\xbc\xfe"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(odd(b"\xb1\xa8.txt")), b"report").unwrap();
+    std::fs::write(dir.join(odd(b"\xb4\xf3.bin")), &big).unwrap();
+    std::os::unix::fs::symlink(
+        odd(b"\xce\xc4\xbc\xfe/\xb1\xa8.txt"),
+        h.workspace.join("link"),
+    )
+    .unwrap();
+    let saved = save(&h, &base, &objects, pb::Consistency::Live, "").await;
+    let manifest = manifest_of(&objects, &saved.plan.snapshot_id);
+    assert_eq!(manifest["skipped"], serde_json::json!([]));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_file(h.workspace.join("link")).unwrap();
+    std::fs::write(h.workspace.join(odd(b"stray\xff")), b"x").unwrap();
+    restore(&h, &base, &objects, &saved.plan.snapshot_id)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(h.workspace.join("link")).unwrap(), b"report");
+    assert_eq!(std::fs::read(dir.join(odd(b"\xb4\xf3.bin"))).unwrap(), big);
+    assert!(!h.workspace.join(odd(b"stray\xff")).exists());
+    let again = save(
+        &h,
+        &base,
+        &objects,
+        pb::Consistency::Live,
+        &saved.plan.snapshot_id,
+    )
+    .await;
+    assert_eq!(again.plan.changed_files, Some(0), "{:?}", again.plan);
+
+    let mut older = manifest_of(&objects, &saved.plan.snapshot_id);
+    let files = older["files"].as_array_mut().unwrap();
+    files.retain(|f| f["path"].as_str().unwrap().is_ascii());
+    older["skipped"] = serde_json::json!(["workspace/\u{fffd}\u{13c}\u{fffd}"]);
+    let keys = cocoonbox_agent::state::crypto::Keys::derive(&state_key().key).unwrap();
+    let plain = serde_json::to_vec(&older).unwrap();
+    let id = keys.id(&plain).unwrap();
+    let sealed = keys.seal(&id, &plain).unwrap();
+    objects.lock().unwrap().insert(id.clone(), sealed);
+    restore(&h, &base, &objects, &id).await.unwrap();
+    assert_eq!(std::fs::read(h.workspace.join("link")).unwrap(), b"report");
+}
+
 #[tokio::test]
 async fn save_puts_what_the_store_lacks_as_it_cuts() {
     let h = Harness::start(Vec::new()).await;
