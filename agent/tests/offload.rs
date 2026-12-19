@@ -967,6 +967,10 @@ async fn end_stops_the_session_and_returns_the_copy() {
 async fn a_new_offload_starts_with_an_empty_inbox_and_outbox_and_seqs_go_on() {
     let b = TestBox::start(false).await;
     b.start_session("FIRST").await;
+    let queued = b
+        .call(json!({"op": "send", "repo": REPO, "body": "STALE\n"}))
+        .await;
+    assert_eq!(queued["delivery"], "queued", "{queued}");
     b.call(json!({"op": "post", "repo": REPO, "kind": "progress", "body": "OLD"}))
         .await;
     std::fs::remove_file(b.fake.join(format!("sessions/cb-off-{REPO}-claude"))).unwrap();
@@ -979,6 +983,11 @@ async fn a_new_offload_starts_with_an_empty_inbox_and_outbox_and_seqs_go_on() {
         !inbox.contains("FIRST") && inbox.contains("SECOND"),
         "{inbox}"
     );
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(b.layout.state.join(REPO).join("session.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["queue"], json!([]), "{record}");
     let posted = b
         .call(json!({"op": "post", "repo": REPO, "kind": "progress", "body": "NEW"}))
         .await;

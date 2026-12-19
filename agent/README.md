@@ -17,7 +17,7 @@ transports: server.rs (gRPC Agents, Session, State) · mcp.rs (/mcp)
         │ runner.rs (loop, mode A) and mcp.rs both call dispatch::Dispatcher
         ▼
 dispatch.rs: records every call and result (journal.rs), publishes ComputerAction, injects the desktop session
-        │ Tools interface (dispatch::Tools; production impl: shuttle::Split: desk calls and runs go to shuttle, every other tool to the toolhost RPC client)
+        │ Tools interface (dispatch::Tools; production impl: shuttle::Split: desk calls, runs and agent_usage go to shuttle, every other tool to the toolhost RPC client)
         ▼
 toolhost: shell · files · CDP browser · shuttle (desk and computer verbs)
 ```
@@ -42,7 +42,7 @@ toolhost: shell · files · CDP browser · shuttle (desk and computer verbs)
 | `mcp.rs` | MCP Streamable HTTP at `/mcp` for external agents (mode B), next to gRPC on the same listener |
 | `toolhost/` | `rpc.rs` (u32-length-prefixed JSON, one call per connection), `shell.rs`, `files.rs`, `browser.rs` (Chrome over CDP), `act.rs` and `ground.rs` (`computer_act` on shuttle's computer verbs) |
 | `prompts.rs`, `tools.rs` | System prompts and tool schemas |
-| `shuttle.rs` | The production `Tools`: desk calls and runs go to shuttle, every other tool to the toolhost |
+| `shuttle.rs` | The production `Tools`: desk calls, runs and `agent_usage` go to shuttle, every other tool to the toolhost |
 | `runs.rs` | `script_run`, plugin tools and `gui_plan` on shuttle |
 | `plugins.rs` | Script-tool plugins from `TOOLS_DIR` |
 | `route.rs` | Tier router: asks gw's decisions model which tool tier fits a task |
