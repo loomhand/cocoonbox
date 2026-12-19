@@ -62,6 +62,19 @@ import Testing
         #expect(woke["isError"] as? Bool != true && mock.log().contains("tool=box_ensure"), "\(woke)")
     }
 
+    @Test func readingAResourceWakesABoxThatSleptWithAnOpenSession() async throws {
+        let mock = try await MockBoxProcess()
+        defer { mock.stop() }
+        let box = try await Self.running(mock.connection, try await mock.connection.createBox(name: "simtest").box.id)
+        let client = try await BridgeClient(mock, box: "simtest")
+        defer { client.close() }
+        _ = try await client.tool("list_dir", ["path": "/workspace"])
+        try await Self.hibernate(mock.connection, box)
+        let answer = try await client.call("resources/read", ["uri": "cocoonbox://desk/AGENTS.md"])
+        let contents = (answer["result"] as? [String: Any])?["contents"] as? [[String: Any]]
+        #expect(contents?.first?["text"] as? String == "Desk guide", "\(answer)")
+    }
+
     @Test func deletingABoxEndsItsShare() async throws {
         let mock = try await MockBoxProcess()
         defer { mock.stop() }
