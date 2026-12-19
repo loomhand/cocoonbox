@@ -162,7 +162,7 @@ extension AppModel {
         do {
             let packer = try await packer(for: box.id)
             defer { packer.connection.close() }
-            let code = try await packer.run(kind.install + " 2>&1") { output(String(decoding: $0, as: UTF8.self)) }
+            let code = try await packer.run("set -o pipefail; \(kind.install) 2>&1") { output(String(decoding: $0, as: UTF8.self)) }
             Perf.mark("offload", "install \(kind.rawValue) exit=\(code)")
             return code == 0
         } catch {
