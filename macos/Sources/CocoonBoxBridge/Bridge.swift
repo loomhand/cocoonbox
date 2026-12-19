@@ -171,22 +171,24 @@ public actor Bridge {
             return reply(id, ToolFailure("Could not reach cocoonbox: \(error)").result)
         }
         do {
-            relay(id, try await callOn(box, "tools/call", params, progress))
-        } catch let refusal where Self.refuses(refusal) {
-            do {
-                let next = try await follow(box, explicit: ref?.hasPrefix("cb-") == true)
-                guard next != box else { return reply(id, Self.result(of: refusal, box: box)) }
-                relay(id, try await callOn(next, "tools/call", params, progress))
-            } catch {
-                reply(id, Self.result(of: error, box: box))
-            }
+            relay(id, try await callFollowing(box, explicit: ref?.hasPrefix("cb-") == true, "tools/call", params, progress))
         } catch {
             reply(id, Self.result(of: error, box: box))
         }
     }
 
+    private func callFollowing(_ box: String, explicit: Bool, _ method: String, _ params: [String: Any], _ progress: Any? = nil) async throws -> [String: Any] {
+        do {
+            return try await callOn(box, method, params, progress)
+        } catch let refusal where Self.refuses(refusal) {
+            let next = try await follow(box, explicit: explicit)
+            guard next != box else { throw refusal }
+            return try await callOn(next, method, params, progress)
+        }
+    }
+
     // callOn retries a tool call or resource read once on a new session when the old one expired or the edge lost the agent.
-    private func callOn(_ box: String, _ method: String, _ params: [String: Any], _ progress: Any? = nil) async throws -> [String: Any] {
+    private func callOn(_ box: String, _ method: String, _ params: [String: Any], _ progress: Any?) async throws -> [String: Any] {
         if method == "tools/call" { link?.report(box: box) }
         let quiet = method == "tools/call" && params["name"] as? String == "agent_usage"
         var retried = false
@@ -230,14 +232,14 @@ public actor Bridge {
 
     // readResource reads a resource of the default box, waking it as a box tool does.
     private func readResource(_ id: Any, _ params: [String: Any]) async {
+        var box = ""
         do {
-            let box = try await target(nil)
-            relay(id, try await callOn(box, "resources/read", params))
-        } catch let failure as ToolFailure {
-            let text = (failure.result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "\(failure.result)"
-            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32603, "message": text]])
+            box = try await target(nil)
+            relay(id, try await callFollowing(box, explicit: false, "resources/read", params))
         } catch {
-            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32603, "message": "Could not reach the box: \(error)"]])
+            let result = Self.result(of: error, box: box)
+            let text = (result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "\(result)"
+            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32603, "message": text]])
         }
     }
 
@@ -617,7 +619,7 @@ extension Bridge {
         switch error {
         case let failure as ToolFailure: failure.result
         case let gone as BoxGone: ToolFailure("The box \(gone.name) was deleted; box_list lists your boxes.").result
-        case MCPUpstream.Failure.http(404): ToolFailure("cocoonbox has no box \(box) for you; it may have been deleted. box_list lists your boxes.").result
+        case MCPUpstream.Failure.http(404) where !box.isEmpty: ToolFailure("cocoonbox has no box \(box) for you; it may have been deleted. box_list lists your boxes.").result
         default: ToolFailure("Could not reach the box: \(error)").result
         }
     }
