@@ -292,6 +292,7 @@ History travels as a bundle in the stream, never by rsync: `git bundle create <s
 | Box tools missing | `begin` | `git`, `rsync`, `tmux`, `mise` on a login shell's `PATH` | block |
 | Box CLI missing or signed out | `begin` | `claude --version`, `claude auth status`; `codex --version`, `codex login status` | block, naming the app's "Install <CLI> in Box…" (the vendor's official installer over rsh, into `/home/user`) when missing and "Sign In to <CLI> in the Box…" when signed out; both accounts shown when they differ |
 | Unreturned or busy copy | `begin` | copy states | block: "bring the last offload back first" |
+| Another box holds the work | Mac | the repo's record on this Mac names another box | warn: a new offload replaces that record |
 | Three box sessions running | `begin` | inbox status | block |
 | macOS-only work | Mac | `*.xcodeproj`, `*.xcworkspace`, a `Package.swift` with only Apple platforms, `Podfile`, `fastlane/`; a hand-over Commands line running `xcodebuild`, `xcrun`, `security`, `launchctl` or `open` | block when a Commands line needs it; warn when the repo only contains an Apple target |
 | Local services | Mac | listening TCP ports (`lsof -iTCP -sTCP:LISTEN`) named in the repo's config, `.env*` or compose files; a running `docker compose` project of the repo | warn, per service and port |

@@ -76,7 +76,6 @@ func (s *Service) agentBox(owner, box string) bool {
 // ownerMachines keeps the machines of ms whose box the registry knows as the owner's own, not an agent's.
 func (s *Service) ownerMachines(ms []machines.Machine) []machines.Machine {
 	return slices.DeleteFunc(slices.Clone(ms), func(m machines.Machine) bool {
-		box := boxOfMachine(m.ID)
-		return !s.registry.HasBox(m.Owner, box) || s.agentBox(m.Owner, box)
+		return !slices.ContainsFunc(s.registry.Boxes(m.Owner), func(b users.Box) bool { return b.ID == boxOfMachine(m.ID) && !b.Agent })
 	})
 }

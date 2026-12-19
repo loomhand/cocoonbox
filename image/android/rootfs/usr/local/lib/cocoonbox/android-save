@@ -6,6 +6,7 @@ SNAP=$TOP/save
 DIR=/home/user/.android
 OUT=$DIR/data.tar
 TMP=$DIR/.cb-restore-android-data.tar
+STAMP=/var/lib/cocoonbox-android/applied.sha256
 
 mountpoint -q "$TOP" || exit 0
 exec 9>/run/cocoonbox-android.lock
@@ -21,3 +22,4 @@ chown user:user "$TMP" "$TMP.sha256"
 chmod 0600 "$TMP" "$TMP.sha256"
 mv -f "$TMP" "$OUT"
 mv -f "$TMP.sha256" "$OUT.sha256"
+echo "$sum" > "$STAMP"
