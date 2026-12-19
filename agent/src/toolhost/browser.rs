@@ -258,13 +258,11 @@ const FOCUS_JS: &str = r#"((ref, clear) => {
     }
   };
   const before = focused();
-  let took = false;
-  el.addEventListener('focus', () => { took = true; }, { once: true });
   el.scrollIntoView({ block: 'center' });
   el.focus();
   const now = focused();
-  if (!took && now === before && el.getRootNode().activeElement !== el && !el.contains(now) && !(el.isContentEditable && now && now.contains(el))) {
-    throw new Error(`${ref} does not take the focus, so nothing was typed; use the ref of the text field itself`);
+  if (now === before && !el.contains(el.getRootNode().activeElement)) {
+    throw new Error(`${ref} does not take the focus, so its text was not typed; click it first, or use the ref of the text field itself`);
   }
   if (clear) {
     if (typeof el.select === 'function') el.select();
@@ -2516,7 +2514,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_card_number_typed_into_a_page_field_shows_dots() {
+    async fn a_card_field_shows_dots_once_it_is_masked() {
         let dir = tempfile::tempdir().unwrap();
         let Some((bin, _chrome)) = headless_chrome(dir.path()) else {
             return;
@@ -2996,10 +2994,10 @@ pub(super) mod tests {
             "http://127.0.0.1:{}/",
             page_server(
                 "<!doctype html><title>pay</title><input aria-label=Name><div role=textbox aria-label=Plain>plain</div>\
-                 <div role=textbox aria-label=Wrap><input aria-label=Inner></div><input aria-label=Search id=s>\
+                 <div role=textbox aria-label=Wrap style='display:inline-block'><x-f id=h></x-f></div><input aria-label=Search id=s>\
                  <input aria-label=Popup id=p><div contenteditable role=textbox aria-label=Note>n</div><output id=o></output>\
-                 <script>s.onfocus = () => p.focus();\
-                 document.oninput = () => { o.textContent = [...document.querySelectorAll('input')].map((i) => i.value).join('/') }</script>",
+                 <script>s.onfocus = () => p.focus(); const inner = h.attachShadow({mode: 'open'}).appendChild(document.createElement('input'));\
+                 document.oninput = () => { o.textContent = [...document.querySelectorAll('input'), inner].map((i) => i.value).join('/') }</script>",
             )
             .await
         );
@@ -3022,33 +3020,37 @@ pub(super) mod tests {
                 .to_owned()
         };
         let enter = |name: &str, text: &str| json!({"ref": of(name), "text": text});
-        b.run("a", "browser_type", enter("Name", "Ada"))
-            .await
-            .unwrap();
-        let refused = format!(
-            "Error: {} does not take the focus, so nothing was typed; use the ref of the text field itself",
-            of("Plain")
-        );
-        assert_eq!(
-            b.run("a", "browser_type", enter("Plain", "Bob")).await,
-            Err(refused.clone())
-        );
-        let fill = json!({"fields": [{"ref": of("Plain"), "text": "Bob"}]});
-        assert_eq!(b.run("a", "browser_fill", fill).await, Err(refused));
-        for text in ["la", "lamp"] {
-            b.run("a", "browser_type", enter("Search", text))
-                .await
-                .unwrap();
+        let refused = |name: &str| {
+            Err(format!(
+                "Error: {} does not take the focus, so its text was not typed; click it first, or use the ref of the text field itself",
+                of(name)
+            ))
+        };
+        for (name, text, want) in [
+            ("Name", "Ada", Ok(())),
+            ("Plain", "Bob", refused("Plain")),
+            ("Wrap", "Bob", refused("Wrap")),
+            ("Search", "la", Ok(())),
+            ("Search", "mp", refused("Search")),
+            ("Note", "hi", Ok(())),
+            ("Note", "ho", Ok(())),
+        ] {
+            let got = b.run("a", "browser_type", enter(name, text)).await;
+            assert_eq!(got.map(drop), want, "{name} {text}");
         }
-        b.run("a", "browser_type", enter("Note", "hi"))
+        let wrap = json!({"ref": of("Wrap")});
+        b.run("a", "browser_click", wrap).await.unwrap();
+        b.run("a", "browser_type", enter("Wrap", "in"))
             .await
             .unwrap();
-        b.run("a", "browser_type", enter("Note", "ho"))
-            .await
-            .unwrap();
+        let fill = json!({"fields": [{"ref": of("Plain"), "text": "Bob"}]});
+        assert_eq!(
+            b.run("a", "browser_fill", fill).await.map(drop),
+            refused("Plain")
+        );
         let shown = b.run("a", "browser_read", json!({})).await.unwrap();
         assert!(
-            shown.contains("Ada///lalamp") && shown.contains("hiho"),
+            shown.contains("Ada//la/in") && shown.contains("hiho"),
             "{shown}"
         );
     }

@@ -6,7 +6,7 @@ An Android box is a template of family `cbdroid`: an Ubuntu 24.04 VM that runs A
 
 | Piece | Where |
 |---|---|
-| guest provisioning (docker, adb, scrcpy-rfb, users, units) | `image/android/provision.sh`, `image/android/rootfs/` |
+| guest provisioning (docker, adb, scrcpy-rfb, users, units) | `image/android/provision.sh`, `image/android/rootfs/`, the vault files of `image/rootfs/` |
 | ashmem for the 24.04 kernel, which Android's gralloc needs | `image/android/ashmem/` (GPL-2.0, built in the base) |
 | Node and the desk runtime of cbcore, for GUI plans and scripts | `image/android/provision.sh` (`setup_desk`) |
 | shuttle, the box's desk: the pinned archive in `/opt/loomhand/shuttle`, its box config `/etc/cocoonbox/shuttle.toml` with an `[android]` section, the `tools.d` plugins and the `cbagent` socket group, and `shuttle.service` as `user` on `/run/cocoonbox/desk.sock` | `image/desk/shuttle.sh`, `image/android/provision.sh` (`setup_desk`), `image/android/rootfs/` |
@@ -19,7 +19,7 @@ cocoon image pull ghcr.io/loomhand/cocoonbox/android-base:<sha>
 sudo image/android/cut.sh -a cocoonbox-agent-linux-amd64 ghcr.io/loomhand/cocoonbox/android-base:<sha> vN
 ```
 
-The redroid image in the docker data decides what the box ships; a public base carries AOSP only. A pull request that touches `image/android/` builds the base without publishing it.
+The redroid image in the docker data decides what the box ships; a public base carries AOSP only. A pull request that touches `image/android/` or one of those vault files builds the base without publishing it.
 
 ## Boot
 
