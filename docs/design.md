@@ -621,7 +621,7 @@ The api enforces every limit through the policy lease. The per-box gw key cap (Â
 - **Credentials and irreversible steps:** the dispatcher cannot tell an irreversible click from a harmless one, so the line sits at the grant (which tools) and at egress (which credentials).
   - M5 connector secrets reach a proactive run only if its grant names that connector.
   - Logins and captchas still go through `request_take_over`.
-  - Payments go one of two ways. The user pays in a `request_take_over`. Or, when Link is connected, the agent pays with a one-time card from a spend request the user approved: link-cli writes the card to a file (`--output-file`), and `computer_act` `type_from_file` types each field from that file, so the card never reaches the model.
+  - Payments go one of two ways. The user pays in a `request_take_over`. Or, when Link is connected, the agent pays with a one-time card from a spend request the user approved: link-cli writes the card to a file (`--output-file`), and `computer_act` `type_from_file` types each field from that file, so the agent never has to read the card and the result's text hides it. The screenshot that verifies the typing can still show a field the page leaves readable.
 - **Waiting for the user while away:**
   - A take-over or approval in a proactive run waits up to 10 min. Then the turn ends as `waiting_for_user`, with a `needs_user` notice, and the box may hibernate.
   - When the user answers in the app, the box wakes and a continuation turn resumes from the transcript.

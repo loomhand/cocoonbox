@@ -142,6 +142,9 @@ public struct Offloader: Sendable {
             throw OffloadError.refused([Finding(check: "git", outcome: .block, detail: "\(request.directory.path) is not in a git repository")])
         }
         let key = repo.key
+        if let held = store.record(key), held.box != box.id {
+            findings.append(Finding(check: "other-box", outcome: .warn, detail: "\(held.boxName) still holds this repo's last offload; bring it back first, since a new one replaces its record here"))
+        }
         let stage = try store.directory(key)
         let excludes = stage.appendingPathComponent("excludes")
         defer { try? FileManager.default.removeItem(at: excludes) }

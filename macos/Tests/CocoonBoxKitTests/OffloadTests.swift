@@ -210,6 +210,23 @@ import Testing
         #expect(try box.sh("git for-each-ref refs/cocoonbox", in: repo) == refs)
     }
 
+    @Test func aRepoHeldByAnotherBoxNeedsAYes() async throws {
+        let box = try await Harness.shared()
+        let repo = try box.repo("elsewhere")
+        let key = try #require(box.key(repo))
+        let held = OffloadRecord(id: "aaaaaaaaaaaa", repo: key, box: "cb-other", boxName: "other", name: "elsewhere", dir: "/workspace/elsewhere", kind: .claude,
+                                 base: "0", top: repo.path, startedAtMs: 1)
+        try box.store.save(held)
+        defer { box.store.remove(key) }
+        do {
+            _ = try await box.offloader().offload(OffloadRequest(directory: repo, kind: .claude, handover: Self.handover, yes: false))
+            Issue.record("offloaded over another box's record")
+        } catch OffloadError.needsYes(let findings) {
+            #expect(findings.map(\.check) == ["other-box"])
+        }
+        #expect(box.store.record(key)?.box == "cb-other")
+    }
+
     @Test func aSignedOutBoxCLIBlocksWithNothingChanged() async throws {
         let box = try await Harness.shared()
         let repo = try box.repo("signedout")

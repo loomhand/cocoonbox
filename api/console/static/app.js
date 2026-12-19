@@ -22,6 +22,18 @@ function show(view) {
   for (const id of ["login", "me", "admin"]) $(id).hidden = !view.includes(id);
 }
 
+function clearSecrets() {
+  $("share-link").hidden = true;
+  $("share-url").textContent = "";
+  $("share-mcp").textContent = "";
+  $("token").hidden = true;
+  $("token").textContent = "";
+  for (const id of ["invite-link", "invite-token"]) {
+    $(id).hidden = true;
+    $(id).textContent = "";
+  }
+}
+
 async function load() {
   let me;
   try {
@@ -450,8 +462,7 @@ click("revoke-token", async () => {
 click("sign-out-everywhere", async () => {
   if (!confirm("Sign out everywhere? This page, the CLI, the app, scripts with the personal token and every agent must sign in again.")) return;
   await api("POST", "me/sign-out-everywhere");
-  $("token").hidden = true;
-  $("token").textContent = "";
+  clearSecrets();
   await load();
   notice("Signed out everywhere.");
 });
@@ -511,15 +522,7 @@ submit("invite-form", async (f) => {
 
 $("logout").addEventListener("click", async () => {
   await api("POST", "logout").catch(() => {});
-  $("share-link").hidden = true;
-  $("share-url").textContent = "";
-  $("share-mcp").textContent = "";
-  $("token").hidden = true;
-  $("token").textContent = "";
-  for (const id of ["invite-link", "invite-token"]) {
-    $(id).hidden = true;
-    $(id).textContent = "";
-  }
+  clearSecrets();
   await load().catch((e) => notice(e.message, true));
 });
 

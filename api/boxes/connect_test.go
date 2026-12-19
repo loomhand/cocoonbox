@@ -81,8 +81,8 @@ func TestAWakePushesTheSecretsWithoutWaitingForThem(t *testing.T) {
 func TestRefreshReadsEachOwnerOnceForItsRunningMachines(t *testing.T) {
 	fake := newFakeMachines()
 	fake.put(machines.Machine{ID: aliceBox, Owner: alice, State: machines.StateRunning})
-	fake.put(machines.Machine{ID: aliceBox + "-2", Owner: alice, State: machines.StateRunning})
-	fake.put(machines.Machine{ID: aliceBox + "-3", Owner: alice, State: machines.StateHibernated})
+	fake.put(machines.Machine{ID: aliceBox + machineSuffix + "2", Owner: alice, State: machines.StateRunning})
+	fake.put(machines.Machine{ID: aliceBox + machineSuffix + "3", Owner: alice, State: machines.StateHibernated})
 	fake.put(machines.Machine{ID: BoxID(bob), Owner: bob, State: machines.StateRunning})
 	conn := &fakeConnect{}
 	svc := newService(fake, testDefaults, newFakeRegistry())
@@ -97,7 +97,7 @@ func TestRefreshReadsEachOwnerOnceForItsRunningMachines(t *testing.T) {
 		pushed = append(pushed, c.machine)
 	}
 	slices.Sort(pushed)
-	if want := []string{aliceBox, aliceBox + "-2", BoxID(bob)}; !slices.Equal(pushed, want) {
+	if want := []string{aliceBox, aliceBox + machineSuffix + "2", BoxID(bob)}; !slices.Equal(pushed, want) {
 		t.Errorf("pushed to %v, want %v", pushed, want)
 	}
 }
@@ -105,7 +105,7 @@ func TestRefreshReadsEachOwnerOnceForItsRunningMachines(t *testing.T) {
 func TestRefreshRotatesOnlyAStaleDoorKey(t *testing.T) {
 	fake := newFakeMachines()
 	fake.put(machines.Machine{ID: aliceBox, Owner: alice, State: machines.StateRunning, Incarnation: "vm1"})
-	fake.put(machines.Machine{ID: aliceBox + "-2", Owner: alice, State: machines.StateRunning, Incarnation: "vm2"})
+	fake.put(machines.Machine{ID: aliceBox + machineSuffix + "2", Owner: alice, State: machines.StateRunning, Incarnation: "vm2"})
 	fake.put(machines.Machine{ID: BoxID(bob), Owner: bob, State: machines.StateRunning, Incarnation: "vm1"})
 	conn := &fakeConnect{stale: map[string]bool{aliceBox: true}}
 	svc := newService(fake, testDefaults, newFakeRegistry())
@@ -119,7 +119,7 @@ func TestRefreshRotatesOnlyAStaleDoorKey(t *testing.T) {
 		}
 		doors[c.machine] = c.secrets[connectKeyEnv]
 	}
-	want := map[string]string{aliceBox: "Bearer door:" + aliceBox + ":vm1:rotated", aliceBox + "-2": "", BoxID(bob): ""}
+	want := map[string]string{aliceBox: "Bearer door:" + aliceBox + ":vm1:rotated", aliceBox + machineSuffix + "2": "", BoxID(bob): ""}
 	if !maps.Equal(doors, want) {
 		t.Errorf("door keys pushed = %v, want %v", doors, want)
 	}
@@ -166,7 +166,7 @@ func TestApplyReachesOnlyTheRunningMachinesOfTheUser(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := newFakeMachines()
 			fake.put(machines.Machine{ID: aliceBox, Owner: alice, State: machines.StateRunning})
-			fake.put(machines.Machine{ID: aliceBox + "-2", Owner: alice, State: machines.StateHibernated})
+			fake.put(machines.Machine{ID: aliceBox + machineSuffix + "2", Owner: alice, State: machines.StateHibernated})
 			fake.put(machines.Machine{ID: BoxID(bob), Owner: bob, State: machines.StateRunning})
 			svc := newService(fake, testDefaults, newFakeRegistry())
 			tt.enable(svc)

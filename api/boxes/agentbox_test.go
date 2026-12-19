@@ -125,6 +125,13 @@ func TestAMachineOfABoxTheRegistryLacksWaitsForItsProvisioning(t *testing.T) {
 	const unseen = "cb-unseen"
 	fake.put(machines.Machine{ID: unseen, Owner: alice, State: machines.StateRunning, Incarnation: "vm1"})
 	svc.provisionStale(t.Context())
+	if err := svc.ApplyCredentials(t.Context(), alice); err != nil {
+		t.Fatalf("ApplyCredentials: %v", err)
+	}
+	if err := svc.ApplyVault(t.Context(), alice); err != nil {
+		t.Fatalf("ApplyVault: %v", err)
+	}
+	svc.refreshCredentials(t.Context())
 	for _, e := range fake.execCalls() {
 		if e.machine == unseen {
 			t.Errorf("provisioned %s as %+v before the registry knew its box", unseen, e)
