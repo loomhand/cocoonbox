@@ -32,6 +32,12 @@ SCRCPY_FILES=(
 	"scrcpy-server-secure.jar 8f027776c89888d2fe5cab5be4bfd1a460119d210054ce21b2f6bf53f1fe820e /usr/local/share/scrcpy/scrcpy-server.jar 0644"
 	"scrcpy-server.jar deacb991ed2509715160ffdc7907e47b4160eb30d1566217e9047fd5b8850cae /usr/local/share/scrcpy/scrcpy-server-shell.jar 0644"
 )
+VAULT_FILES=(
+	usr/local/lib/cocoonbox/vault
+	etc/systemd/system/cocoonbox-vault.service
+	etc/systemd/system/cocoonbox-vault.path
+	etc/profile.d/cocoonbox-vault.sh
+)
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
 export DEBIAN_FRONTEND=noninteractive
@@ -91,12 +97,16 @@ setup_users() {
 
 install_rootfs() {
 	log "rootfs files"
+	local f
 	(cd "$SRC/rootfs" && find . -type f) | while read -r f; do
 		case "$f" in
 		./usr/local/lib/cocoonbox/*) install -D -m 0755 "$SRC/rootfs/$f" "/${f#./}" ;;
 		*) install -D -m 0644 "$SRC/rootfs/$f" "/${f#./}" ;;
 		esac
 	done
+	for f in "${VAULT_FILES[@]}"; do install -D -m 0644 "$SRC/../rootfs/$f" "/$f"; done
+	chmod 0755 /usr/local/lib/cocoonbox/vault
+	grep -qF cocoonbox-vault.sh /etc/bash.bashrc || printf '. /etc/profile.d/cocoonbox-vault.sh\n' >> /etc/bash.bashrc
 }
 
 setup_scrcpy() {
@@ -183,7 +193,7 @@ enable_units() {
 	systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1
 	systemctl is-active -q docker.service && { echo "docker is running in the template" >&2; exit 1; }
 	systemctl mask dnscrypt-proxy.socket dnscrypt-proxy.service dnscrypt-proxy-resolvconf.service redsocks.service >/dev/null 2>&1
-	systemctl enable cocoonbox-android.path cocoonbox-android-proxy.socket cocoonbox-session.service shuttle.service >/dev/null
+	systemctl enable cocoonbox-android.path cocoonbox-android-proxy.socket cocoonbox-session.service cocoonbox-vault.path cocoonbox-vault.service shuttle.service >/dev/null
 }
 
 setup_packages

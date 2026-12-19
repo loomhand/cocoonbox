@@ -639,7 +639,7 @@ impl Runtime {
             .await
             .ok()
             .as_deref()
-            .and_then(prompts::keys)
+            .and_then(|records| prompts::keys(records, self.cfg.automation))
         {
             system.push_str("\n\n");
             system.push_str(&keys);
