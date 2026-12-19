@@ -746,9 +746,6 @@ impl Inbox {
             text.truncate(text.floor_char_boundary(BLOCKED_BODY));
             self.note_outbox(rec, EntryKind::Blocked, text).await?;
         }
-        if rec.status == Status::Stopped {
-            rec.queue.clear();
-        }
         self.save(rec).await?;
         if rec.status != before {
             self.publish(rec, None);

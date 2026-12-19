@@ -1,5 +1,5 @@
 #!/bin/bash
-# Applies ~user/.android/data.tar to /data once per verified tar; any failure leaves the old /data, and a verified tar that does not apply fails the unit.
+# Applies ~user/.android/data.tar to /data once per verified tar; a failed apply leaves the old /data; that, or a failed start of Android's unit after it, fails this one.
 set -uo pipefail
 TOP=/var/lib/cocoonbox-android/fs
 DIR=/home/user/.android
@@ -52,6 +52,6 @@ fi
 btrfs -q subvolume delete "$TOP/new" >/dev/null 2>&1 || true
 mountpoint -q "$DATA" || { log "/data is not mounted; Android stays stopped"; exit 1; }
 if [ "$running" = true ]; then
-	systemctl start cocoonbox-redroid.service || log "start cocoonbox-redroid failed"
+	systemctl start cocoonbox-redroid.service || { failed=1; log "start cocoonbox-redroid failed"; }
 fi
 exit $failed

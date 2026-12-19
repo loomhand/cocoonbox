@@ -177,7 +177,7 @@ const SNAPSHOT_JS: &str = r#"((plans) => {
           else if (el.value && CARD.test([el.autocomplete, el.name, el.id, nameOf(el)].join(' '))) line += ' value="[masked]"';
           else if (el.value) line += ` value="${clip(el.value, 60)}"`;
         }
-        if (plans && el.tagName === 'SELECT') line += ` options="${clip([...el.options].filter((o) => !o.disabled).map((o) => o.label).filter(Boolean).join(' | '), 300)}"`;
+        if (plans && el.tagName === 'SELECT') line += ` options="${clip([...el.options].filter((o) => !o.matches(':disabled')).map((o) => o.label).filter(Boolean).join(' | '), 300)}"`;
         const href = el.tagName === 'A' ? el.getAttribute('href') : null;
         if (href && !href.startsWith('javascript:')) line += ` href="${clip(href, 100)}"`;
         out.push(line);
@@ -279,14 +279,13 @@ const CHOOSE_JS: &str = r#"((ref, text) => {
   if (el.disabled || el.matches(':disabled')) throw new Error(`${ref} is disabled`);
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const want = norm(text);
-  const opts = [...el.options].filter((o) => !o.disabled);
+  const opts = [...el.options].filter((o) => !o.matches(':disabled'));
   const part = opts.filter((o) => norm(o.label).includes(want));
   const opt = opts.find((o) => norm(o.label) === want) || opts.find((o) => norm(o.value) === want) || (part.length === 1 ? part[0] : null);
   if (!opt) throw new Error(`no option of ${ref} is "${text}"; its options: ${opts.map((o) => o.label).filter(Boolean).join(', ')}`);
   el.scrollIntoView({ block: 'center' });
   el.focus();
-  if (el.multiple) opt.selected = true;
-  else Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, opt.value);
+  opt.selected = true;
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return opt.label;
@@ -2948,7 +2947,8 @@ pub(super) mod tests {
             "http://127.0.0.1:{}/",
             page_server(
                 "<!doctype html><title>order</title><form><label>Customer <input name=c></label><label>Item <select name=item>\
-                 <option></option><option>lamp</option><option value=dk>desk</option><option disabled>sofa</option></select></label></form>",
+                 <option></option><option value=dk disabled>old desk</option><option>lamp</option><option value=dk>desk</option><option disabled>sofa</option><optgroup label=gone disabled><option>rug</option></optgroup></select></label></form><output id=o></output>\
+                 <script>document.forms[0].item.onchange = (e) => { o.textContent = 'picked ' + e.target.selectedOptions[0].label }</script>",
             )
             .await
         );
@@ -2965,7 +2965,7 @@ pub(super) mod tests {
                 .await
                 .unwrap();
             assert!(
-                snap.contains("combobox \"Item lamp desk sofa\" [ref=e2]"),
+                snap.contains("combobox \"Item old desk lamp desk sofa rug\" [ref=e2]"),
                 "{snap}"
             );
             assert_eq!(snap.contains(r#" options="lamp | desk""#), plans, "{snap}");
@@ -2984,6 +2984,8 @@ pub(super) mod tests {
                 }
                 let snap = b.run("a", "browser_snapshot", json!({})).await.unwrap();
                 assert!(snap.contains(r#"[ref=e2] value="dk" options="#), "{snap}");
+                let shown = b.run("a", "browser_read", json!({})).await.unwrap();
+                assert!(shown.contains("picked desk"), "{shown}");
                 let err = b
                     .run("a", "browser_type", json!({"ref": "e2", "text": "sofa"}))
                     .await
