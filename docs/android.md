@@ -6,7 +6,7 @@ An Android box is a template of family `cbdroid`: an Ubuntu 24.04 VM that runs A
 
 | Piece | Where |
 |---|---|
-| guest provisioning (docker, adb, scrcpy-rfb, users, units) | `image/android/provision.sh`, `image/android/rootfs/`, the vault files of `image/rootfs/` |
+| guest provisioning (docker, adb, scrcpy-rfb, users, units) | `image/android/provision.sh`, `image/android/rootfs/`, the vault and GitHub files of `image/rootfs/` |
 | ashmem for the 24.04 kernel, which Android's gralloc needs | `image/android/ashmem/` (GPL-2.0, built in the base) |
 | Node and the desk runtime of cbcore, for GUI plans and scripts | `image/android/provision.sh` (`setup_desk`) |
 | shuttle, the box's desk: the pinned archive in `/opt/loomhand/shuttle`, its box config `/etc/cocoonbox/shuttle.toml` with an `[android]` section, the `tools.d` plugins and the `cbagent` socket group, and `shuttle.service` as `user` on `/run/cocoonbox/desk.sock` | `image/desk/shuttle.sh`, `image/android/provision.sh` (`setup_desk`), `image/android/rootfs/` |
@@ -19,17 +19,17 @@ cocoon image pull ghcr.io/loomhand/cocoonbox/android-base:<sha>
 sudo image/android/cut.sh -a cocoonbox-agent-linux-amd64 ghcr.io/loomhand/cocoonbox/android-base:<sha> vN
 ```
 
-The redroid image in the docker data decides what the box ships; a public base carries AOSP only. A pull request that touches `image/android/` or one of those vault files builds the base without publishing it.
+The redroid image in the docker data decides what the box ships; a public base carries AOSP only. A pull request that touches `image/android/` or a file it takes from `image/rootfs/` or `image/desk/` builds the base without publishing it.
 
 ## Boot
 
 The golden holds the Ubuntu VM only; docker stays off. When the api writes `/run/cocoonbox-identity/identity`, `cocoonbox-android.path` starts `android-up`: it starts docker, the DNS and TCP redirect, then `cocoonbox-redroid.service`, which runs the container and restarts it when Android fails; Android cold-boots with a fresh `/data`, so no two boxes share an Android identity. `android-up` then sets Android's global proxy and starts the screen: scrcpy-rfb on 127.0.0.1:5900, 720x1280, no password, which the edge's Screen relay serves as is. The capture orientation is locked (`capture_orientation=@0`): scrcpy-rfb cannot change its size, so a rotated display shows sideways in the same 720x1280 frame instead of freezing the view, and touches still land where they are drawn. The clipboard rides a second, control-only scrcpy session, the unpatched release jar (vanilla 4.1, `scrcpy-server-shell.jar` in the box), whose JVM runs as shell (uid 2000; only its `adb shell` wrapper is root under adb root), since Android does not let the system uid of the screen session read the clipboard: scrcpy-rfb's `--clipboard-port 27184` turns a client's cut text into Android's clipboard and every new Android clipboard into ServerCutText. `remoteview` runs that session in a restart loop, outside the `wait -n` of the screen, so its end does not restart the unit; scrcpy-rfb then reconnects with backoff, 250 ms to 8 s. When the session's socket does not appear within 10 s, `remoteview` logs it and serves the screen without the clipboard. adb listens on 127.0.0.1:5555.
 
-The user's API keys and Connect's injected grants reach the Ubuntu side as on the desktop image: `cocoonbox-vault.path` renders them into the shells' env vars and the agent's key list. Android itself gets none of them. The box agent does not pay with Link here, since no tool of this box fills in a card.
+The user's API keys and Connect's injected grants reach the Ubuntu side as on the desktop image: `cocoonbox-vault.path` renders the keys and Link's entry into the shells' env vars and the agent's key list, and `cocoonbox-github-git.path` gives git the github.com header. The image has no `gh`. Android itself gets none of them. The box agent does not pay with Link here, since no tool of this box fills in a card.
 
 ## Network
 
-The box has no NIC. Android on the docker bridge (pinned to `172.18.0.1/16`) reaches silkd's proxy through `172.18.0.1:3128` (global HTTP proxy), and DNS through `172.18.0.1:53`, which `dnscrypt-proxy` answers with DNS over HTTPS through the same proxy, so Android validates its network. TCP from apps that ignore the system proxy (Google Play services' FCM on 5228, `nc`) is redirected by iptables to `redsocks` on `172.18.0.1:3129`, which opens it through the same proxy as `CONNECT <ip>:<port>`, so the proxy's port rules and audit cover it; such connections reach the proxy by address only, so hostname-based egress rules and credential injection apply to proxy-aware traffic only. UDP and QUIC have no route.
+The box has no NIC. Android on the docker bridge (pinned to `172.18.0.1/16`) reaches silkd's proxy through `172.18.0.1:3128` (global HTTP proxy), and DNS through `172.18.0.1:53`, which `dnscrypt-proxy` answers with DNS over HTTPS through the same proxy, so Android validates its network. TCP from apps that ignore the system proxy (Google Play services' FCM on 5228, `nc`) is redirected by iptables to `redsocks` on `172.18.0.1:3129`, which opens it through the same proxy as `CONNECT <ip>:<port>`, so the proxy's port rules and audit cover it; such connections reach the proxy by address only, so hostname-based egress rules and credential injection apply to proxy-aware traffic only. The proxy intercepts TLS to the host of a key or grant, and Android does not trust its CA, so an Android app that uses the proxy cannot reach that host while the box holds the key or grant. UDP and QUIC have no route.
 
 ## Agent
 
