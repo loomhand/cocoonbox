@@ -513,6 +513,24 @@ mod tests {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    /// Waits until the shell sleeps at its `<pid>pid=` prompt: bash misses a SIGHUP that comes just before it sleeps.
+    #[cfg(unix)]
+    async fn idle_shell(conn: &mut rpc::Stream) {
+        let out = until(conn, "pid=").await;
+        let pid = out.split("pid=").next().unwrap();
+        let pid = pid.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap();
+        loop {
+            let ps = tokio::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .await
+                .unwrap();
+            if ps.stdout.starts_with(b"S") {
+                return;
+            }
+        }
+    }
+
     async fn finish(conn: &mut rpc::Stream) -> (String, String, i32) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         loop {
@@ -715,11 +733,11 @@ mod tests {
         rpc::write_tagged(
             &mut conn,
             rpc::STDIN,
-            b"trap 'head -c 1000000 /dev/zero; touch trapped' EXIT; echo st''arted\n",
+            b"trap 'head -c 1000000 /dev/zero; touch trapped' EXIT; PS1=$$\"pid\"=\n",
         )
         .await
         .unwrap();
-        tokio::time::timeout(DEADLINE, until(&mut conn, "started"))
+        tokio::time::timeout(DEADLINE, idle_shell(&mut conn))
             .await
             .unwrap();
         drop(conn);
@@ -739,11 +757,11 @@ mod tests {
         rpc::write_tagged(
             &mut conn,
             rpc::STDIN,
-            b"trap 'touch trapped' EXIT; (sleep 2; touch late) & echo st''arted\n",
+            b"trap 'touch trapped' EXIT; (sleep 2; touch late) & PS1=$$\"pid\"=\n",
         )
         .await
         .unwrap();
-        tokio::time::timeout(DEADLINE, until(&mut conn, "started"))
+        tokio::time::timeout(DEADLINE, idle_shell(&mut conn))
             .await
             .unwrap();
         drop(conn);
