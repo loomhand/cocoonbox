@@ -348,7 +348,7 @@ mod tests {
 
     use super::super::browser::tests::slow_chrome;
     #[cfg(unix)]
-    use super::super::browser::tests::web_chrome;
+    use super::super::browser::tests::{web_chrome, web_chrome_seen};
     use super::super::rpc::{read_frame, write_frame};
     use super::*;
 
@@ -450,6 +450,36 @@ mod tests {
         .unwrap_err();
         assert!(unreadable.contains("under /tmp or $HOME"), "{unreadable}");
         assert_eq!(tools(&calls).len(), 5, "{:?}", calls.lock().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn type_from_file_leaves_an_expiry_field_unmasked_and_says_so() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = card_file(dir.path());
+        let socket = crate::testing::endpoint(dir.path(), "desk.sock");
+        let calls = fake_shuttle(&socket, 1);
+        let shuttle = Client::new(socket);
+        let (port, seen) =
+            web_chrome_seen(&[("page", "https://shop.test/checkout", "field")]).await;
+        let browser = Browser::new("/nonexistent/chrome".into(), dir.path().into(), port, true);
+        let act = json!({"action": "type_from_file", "path": path, "field": "exp"});
+        let out = run(&shuttle, &browser, "ag", act).await.unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            out.text,
+            "typed 5 characters of exp; verify on the screenshot"
+        );
+        assert_eq!(out.secrets, [("exp".to_owned(), "03/29".to_owned())]);
+        let seen = seen.lock().unwrap();
+        assert!(seen.len() == 1 && seen[0].ends_with("(false)"), "{seen:?}");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [(
+                "desk_computer_act".to_owned(),
+                json!({"action": "type", "text": "03/29"})
+            )]
+        );
     }
 
     #[tokio::test]

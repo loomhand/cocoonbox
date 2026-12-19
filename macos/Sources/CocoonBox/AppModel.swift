@@ -246,7 +246,7 @@ final class AppModel {
         Task {
             do {
                 let session = try await LocalAgentSession.start(kind, target: target, boxID: box.id)
-                guard self.connection === connection else { return session.close(immediately: true) }
+                guard self.connection === connection else { return session.close() }
                 add([session])
                 selectedAgentID = Self.selectionID(session)
                 Perf.mark("local_agent", "started \(kind.rawValue)")
@@ -273,7 +273,7 @@ final class AppModel {
                 Perf.mark("local_agent", "reopened \(record.kind.rawValue)")
                 return session
             }
-            guard !Task.isCancelled else { return sessions.forEach { $0.close(immediately: true) } }
+            guard !Task.isCancelled else { return sessions.forEach { $0.close() } }
             for record in failed {
                 Perf.mark("local_agent", "reopen failed \(record.kind.rawValue)")
                 lastError = "reopen local agent: \(record.failure ?? "")"
@@ -343,7 +343,8 @@ final class AppModel {
         pendingLocal = localAgents.map(\.record) + failedLocal + pendingLocal
         failedLocal = []
         localCalls = [:]
-        closeAllLocal()
+        localAgents.forEach { $0.close() }
+        localAgents = []
         restoredLocal = false
     }
 
@@ -596,6 +597,7 @@ final class AppModel {
                     try BrowserLogin.retire(token: token, endpoint: endpoint)
                 } catch {
                     report("sign out", error)
+                    Task { try? await BrowserLogin.revoke(token: token, endpoint: endpoint, client: BrowserLogin.appClient) }
                 }
             }
             UserDefaults.standard.removeObject(forKey: Self.browserTokenKey(endpoint))

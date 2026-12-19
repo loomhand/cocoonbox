@@ -3549,6 +3549,13 @@ pub(super) mod tests {
     }
 
     pub(in crate::toolhost) async fn web_chrome(targets: &[(&str, &str, &str)]) -> u16 {
+        web_chrome_seen(targets).await.0
+    }
+
+    pub(in crate::toolhost) async fn web_chrome_seen(
+        targets: &[(&str, &str, &str)],
+    ) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = http.local_addr().unwrap().port();
         let mut list = Vec::new();
@@ -3557,6 +3564,7 @@ pub(super) mod tests {
             let addr = ws.local_addr().unwrap();
             list.push(json!({"id": i.to_string(), "type": kind, "url": url, "webSocketDebuggerUrl": format!("ws://{addr}/devtools/page/{i}")}));
             let value = (*value).to_owned();
+            let seen = Arc::clone(&seen);
             tokio::spawn(async move {
                 while let Ok((stream, _)) = ws.accept().await {
                     let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -3565,6 +3573,9 @@ pub(super) mod tests {
                             continue;
                         }
                         let v: Value = serde_json::from_str(&text).unwrap();
+                        if let Some(e) = v["params"]["expression"].as_str() {
+                            seen.lock().unwrap().push(e.to_owned());
+                        }
                         let reply = json!({"id": v["id"], "result": {"result": {"value": value}}});
                         ws.send(WsMessage::text(reply.to_string())).await.unwrap();
                     }
@@ -3573,7 +3584,7 @@ pub(super) mod tests {
         }
         let list = Value::from(list).to_string();
         tokio::spawn(serve(http, "application/json", move |_| list.clone()));
-        port
+        (port, seen)
     }
 
     async fn tabs_chrome(tabs: &[(&str, &str, &str)]) -> u16 {

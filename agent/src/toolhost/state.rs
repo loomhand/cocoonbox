@@ -426,9 +426,7 @@ fn swap_moves(a: &SwapArgs, trash: &Path) -> Result<usize, String> {
             || name.starts_with(TRASH_PREFIX);
         let unwalked =
             a.excludes.matches(&name) || entry.file_type().is_ok_and(|t| sys::is_dir_link(&t));
-        let kept =
-            a.keep.contains(&name) || a.keep.iter().any(|k| *k == file_name.to_string_lossy());
-        if special || unwalked || kept || a.names.contains(&name) {
+        if special || unwalked || a.keep.contains(&name) || a.names.contains(&name) {
             continue;
         }
         move_entry(&entry.path(), &trash.join(&file_name))

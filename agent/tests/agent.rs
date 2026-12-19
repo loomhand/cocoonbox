@@ -5527,7 +5527,7 @@ async fn state_round_trip_is_incremental_and_restores_files_and_agent_db() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn names_that_are_not_utf8_come_back_from_a_restore_and_an_older_snapshot_keeps_them() {
+async fn names_that_are_not_utf8_come_back_from_a_restore_and_a_resave_finds_no_change() {
     use std::os::unix::ffi::OsStrExt;
     let h = Harness::start(Vec::new()).await;
     let (base, objects) = fake_store().await;
@@ -5564,18 +5564,6 @@ async fn names_that_are_not_utf8_come_back_from_a_restore_and_an_older_snapshot_
     )
     .await;
     assert_eq!(again.plan.changed_files, Some(0), "{:?}", again.plan);
-
-    let mut older = manifest_of(&objects, &saved.plan.snapshot_id);
-    let files = older["files"].as_array_mut().unwrap();
-    files.retain(|f| f["path"].as_str().unwrap().is_ascii());
-    older["skipped"] = serde_json::json!(["workspace/\u{fffd}\u{13c}\u{fffd}"]);
-    let keys = cocoonbox_agent::state::crypto::Keys::derive(&state_key().key).unwrap();
-    let plain = serde_json::to_vec(&older).unwrap();
-    let id = keys.id(&plain).unwrap();
-    let sealed = keys.seal(&id, &plain).unwrap();
-    objects.lock().unwrap().insert(id.clone(), sealed);
-    restore(&h, &base, &objects, &id).await.unwrap();
-    assert_eq!(std::fs::read(h.workspace.join("link")).unwrap(), b"report");
 }
 
 #[tokio::test]
