@@ -1,5 +1,6 @@
 {
   "PasswordManagerEnabled": false,
+  "AutofillCreditCardEnabled": false,
   "MetricsReportingEnabled": false,
   "PromotionsEnabled": false
 }
