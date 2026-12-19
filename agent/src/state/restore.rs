@@ -77,22 +77,33 @@ impl StateEngine {
             &staging,
             &mut targets,
         );
-        self.tool("state_apply", first).await?;
-        let cache = self.cache().await?;
-        let filled = self
-            .fill(&opened.keys, targets, opened.gets, reqs, &cache, progress)
-            .await;
-        let _ = tokio::fs::remove_dir_all(&cache).await;
-        let mut meter = filled?.meter;
-        self.tool("state_apply", last).await?;
-        meter.msg.target = self
-            .tool(
-                "state_place",
-                json!({"staging": staging, "dir": restored, "name": scope.target}),
-            )
-            .await?;
-        meter.finish(&opened.manifest_id).await;
-        Ok(())
+        let placed = async {
+            self.tool("state_apply", first).await?;
+            let cache = self.cache().await?;
+            let filled = self
+                .fill(&opened.keys, targets, opened.gets, reqs, &cache, progress)
+                .await;
+            let _ = tokio::fs::remove_dir_all(&cache).await;
+            let mut meter = filled?.meter;
+            self.tool("state_apply", last).await?;
+            meter.msg.target = self
+                .tool(
+                    "state_place",
+                    json!({"staging": staging, "dir": restored, "name": scope.target}),
+                )
+                .await?;
+            meter.finish(&opened.manifest_id).await;
+            Ok(())
+        }
+        .await;
+        if placed.is_err()
+            && let Err(e) = self
+                .tool("state_discard", json!({"staging": staging}))
+                .await
+        {
+            eprintln!("state: {e}");
+        }
+        placed
     }
 
     /// Reads the first message of a restore stream and opens the manifest it names.

@@ -194,7 +194,7 @@ const SNAPSHOT_JS: &str = r#"((plans) => {
         if (nested) walk(el, depth + 1, false, st.cursor === 'pointer');
         continue;
       }
-      if (!nested && (TEXT_TAGS.has(el.tagName) || el.children.length === 0)) {
+      if (!nested && !el.shadowRoot && (TEXT_TAGS.has(el.tagName) || el.children.length === 0)) {
         const t = clip(el.innerText, 200);
         if (t) out.push(`${pad(depth)}- text "${t}"`);
         continue;
@@ -243,6 +243,7 @@ const POINT_JS: &str = r#"((ref) => {
 const FOCUS_JS: &str = r#"((ref, clear) => {
   const el = window.__cbRefs && window.__cbRefs.get(ref);
   if (!el || !el.isConnected || !el.ownerDocument.defaultView) throw new Error(`unknown or stale ref ${ref}; take a new browser_snapshot`);
+  if (el.disabled) throw new Error(`${ref} is disabled`);
   el.scrollIntoView({ block: 'center' });
   el.focus();
   if (clear) {
@@ -2888,6 +2889,39 @@ pub(super) mod tests {
             b.run("a", "browser_close", json!({})).await.unwrap();
         }
         assert!(sizes[0] <= sizes[1], "{sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_shows_a_leaf_hosts_shadow_root_and_a_disabled_field_takes_no_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((bin, _chrome)) = headless_chrome(dir.path()) else {
+            return;
+        };
+        let url = format!(
+            "http://127.0.0.1:{}/",
+            page_server(
+                "<!doctype html><title>order</title><input aria-label=first><input aria-label=second disabled><p id=host></p>\
+                 <script>host.attachShadow({mode: 'open'}).innerHTML = '<button>Pay</button>'</script>",
+            )
+            .await
+        );
+        let b = Browser::new(bin, dir.path().join("p"), free_port(), false);
+        let snap = b
+            .run("a", "browser_navigate", json!({"url": url}))
+            .await
+            .unwrap();
+        assert!(snap.contains("button \"Pay\" [ref=e3]"), "{snap}");
+        b.run("a", "browser_type", json!({"ref": "e1", "text": "Ada"}))
+            .await
+            .unwrap();
+        let err = b
+            .run("a", "browser_type", json!({"ref": "e2", "text": "Bob"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("e2 is disabled"), "{err}");
+        let snap = b.run("a", "browser_snapshot", json!({})).await.unwrap();
+        assert!(snap.contains("value=\"Ada\""), "{snap}");
+        b.run("a", "browser_close", json!({})).await.unwrap();
     }
 
     #[tokio::test]

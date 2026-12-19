@@ -153,6 +153,7 @@ impl Host {
             "state_apply" => state::apply(call.args).await.map(Output::text),
             "state_swap" => state::swap(call.args).await.map(Output::text),
             "state_place" => state::place(call.args).await.map(Output::text),
+            "state_discard" => state::discard(call.args).await.map(Output::text),
             "desktop_save" => self.desktop_save().await.map(Output::text),
             "desktop_info" => Ok(Output::text(desktop_info(&self.shuttle).await)),
             "active_origin" => self.browser.origin().await.map(Output::text),

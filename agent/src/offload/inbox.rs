@@ -380,6 +380,7 @@ impl Inbox {
         rec.cli = req.cli;
         rec.offload_id = req.offload_id;
         rec.dir = copy.dir;
+        rec.queue.clear();
         let dir = self.layout.repo_dir(&rec.repo);
         for file in [INBOX_FILE, OUTBOX_FILE] {
             let _ = tokio::fs::remove_file(dir.join(file)).await;
@@ -457,7 +458,6 @@ impl Inbox {
         rec.status = Status::Working;
         rec.reported = false;
         rec.unconfirmed = false;
-        rec.queue.clear();
         rec.started_at_ms = crate::now_ms();
         rec.prompt_at_ms = rec.started_at_ms;
         if let (false, Some(spec), Some(report)) = (stepping, spec, report) {

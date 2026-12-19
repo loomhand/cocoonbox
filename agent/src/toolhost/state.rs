@@ -152,6 +152,11 @@ struct PlaceArgs {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct DiscardArgs {
+    staging: PathBuf,
+}
+
 /// `state_walk`: every file, directory and symlink under the roots, sorted, minus exclusions, as JSON in data frames.
 pub async fn walk<W: AsyncWrite + Unpin>(args: Value, w: &mut W) -> Result<(), String> {
     let a: WalkArgs = rpc::parse(args)?;
@@ -282,6 +287,16 @@ pub async fn place(args: Value) -> Result<String, String> {
     })
     .await
     .map_err(|e| format!("place task: {e}"))?
+}
+
+pub async fn discard(args: Value) -> Result<String, String> {
+    let a: DiscardArgs = rpc::parse(args)?;
+    tokio::task::spawn_blocking(move || {
+        remove_tree(&a.staging).map_err(|e| format!("remove {}: {e}", a.staging.display()))
+    })
+    .await
+    .map_err(|e| format!("discard task: {e}"))??;
+    Ok("discarded".to_owned())
 }
 
 async fn send_walk<W: AsyncWrite + Unpin>(entries: &[Entry], w: &mut W) -> Result<(), String> {
