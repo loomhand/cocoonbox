@@ -107,7 +107,7 @@ public final class LocalAgentSession: Identifiable, HostedTerminal {
         _ = terminal.paste(text: text)
     }
 
-    // close hangs up the CLI; `immediately` waits at most 300 ms, for app quit.
+    // close hangs up the CLI; `immediately` waits at most 300 ms, for app quit and sign-out.
     public func close(immediately: Bool = false) {
         process.hangUp(grace: immediately ? .milliseconds(300) : .seconds(2))
         terminal.delegate = nil

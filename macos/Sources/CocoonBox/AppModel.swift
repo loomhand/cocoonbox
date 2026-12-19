@@ -100,7 +100,7 @@ final class AppModel {
     var busyWarning: BusyWarning?
     var pluginSetup: PluginSetup?
     @ObservationIgnored var attachTasks: [String: Task<Void, Never>] = [:]
-    // offloadFollower follows every running box but the selected one, whose events the agent side reads.
+    // offloadFollower follows every running box.
     @ObservationIgnored private lazy var offloadFollower = OffloadFollower(connect: { [weak self] in
         guard let self, let endpoint = Endpoint(url: self.endpointURL), let token = Keychain.token(for: endpoint) else { throw OffloadError.failed("sign in first") }
         return try BoxConnection(endpoint: endpoint, token: token)
@@ -239,14 +239,14 @@ final class AppModel {
 
     // launchLocal starts an agent CLI on this Mac whose MCP server is the bridge, with the selected box as its default.
     func launchLocal(_ kind: LocalAgentKind) {
-        guard let box, let target = localTarget(box.id) else {
+        guard let connection, let box, let target = localTarget(box.id) else {
             lastError = "local agent: sign in and start the box first; the cocoonbox CLI must sit next to the app"
             return
         }
         Task {
             do {
                 let session = try await LocalAgentSession.start(kind, target: target, boxID: box.id)
-                guard connection != nil else { return session.close(immediately: true) }
+                guard self.connection === connection else { return session.close(immediately: true) }
                 add([session])
                 selectedAgentID = Self.selectionID(session)
                 Perf.mark("local_agent", "started \(kind.rawValue)")
@@ -267,6 +267,7 @@ final class AppModel {
         }
         restoreTask = Task {
             let (sessions, failed) = await LocalAgentStore.reopen(records) { record in
+                try Task.checkCancellation()
                 let target = MCPTarget(bridge: base.bridge, box: record.boxID, endpoint: base.endpoint, token: base.token, socket: base.socket)
                 let session = try await LocalAgentSession.start(record.kind, target: target, boxID: record.boxID, restoring: record)
                 Perf.mark("local_agent", "reopened \(record.kind.rawValue)")
@@ -582,7 +583,7 @@ final class AppModel {
         browserSignIn?.cancel()
     }
 
-    // signOut ends everything that holds the app's token: the connection, the local agents and the box terminals.
+    // signOut ends the connection, the local agents and the box terminals, which hold the app's token.
     func signOut() {
         suspendLocal()
         boxCLISheet = nil
@@ -754,7 +755,6 @@ final class AppModel {
         selectedAgentID = selectedLocal.map(Self.selectionID) ?? selectedOffload.map { Self.selectionID(offload: $0.repo) }
         Perf.mark("box_select", "\(id) \(box?.name ?? "-") \(box?.state ?? .unspecified)")
         if boxRunning { startAgentSide() }
-        followOffloads()
     }
 
     private func clearBox() {
@@ -940,7 +940,7 @@ final class AppModel {
     }
 
     private func followOffloads() {
-        offloadFollower.follow(connection == nil ? [] : Set(boxes.filter { $0.state == .running && $0.id != selectedBoxID }.map(\.id)))
+        offloadFollower.follow(connection == nil ? [] : Set(boxes.filter { $0.state == .running }.map(\.id)))
     }
 
     private func startAgentSide() {
@@ -1083,9 +1083,7 @@ final class AppModel {
             Perf.mark("computer_action", "\(action.action) \(action.x),\(action.y)")
             computerActions += 1
             screen.showMarker(action)
-        case .offload(let update):
-            notifyOffload(update)
-        case nil:
+        case .offload, nil:
             break
         }
     }

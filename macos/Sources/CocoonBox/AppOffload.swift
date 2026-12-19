@@ -178,10 +178,11 @@ extension AppModel {
         if open { NSWorkspace.shared.open(url) }
     }
 
-    // notifyOffload records a box CLI session's status and notifies a question, work ready to bring back, or a stopped agent.
+    // notifyOffload records a box CLI session's status and notifies a question, work ready to bring back, or a stopped agent; an offload that a newer one of its repo replaced is ignored.
     func notifyOffload(_ update: Cocoonbox_Agent_V1_OffloadUpdate) {
+        if !offloads.contains(where: { $0.id == update.offloadID }) { offloads = Self.offloadStore.records() }
+        guard offloads.first(where: { $0.repo == update.repo })?.id ?? update.offloadID == update.offloadID else { return }
         offloadActivity[update.repo] = OffloadActivity(status: update.status.verbName, at: Date())
-        if !offloads.contains(where: { $0.repo == update.repo }) { offloads = Self.offloadStore.records() }
         Perf.mark("offload_event", "repo=\(update.repo) entry=\(update.entry) seq=\(update.seq) status=\(update.status)")
         let text: String? = switch update.entry {
         case .question: "The box agent working on \(update.name) has a question."
@@ -190,7 +191,7 @@ extension AppModel {
         default: nil
         }
         guard let text, Bundle.main.bundleIdentifier != nil else { return }
-        let id = "offload-\(update.repo)-\(update.seq)"
+        let id = "offload-\(update.offloadID)-\(update.seq)"
         Task {
             let center = UNUserNotificationCenter.current()
             guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }

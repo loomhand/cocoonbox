@@ -33,6 +33,9 @@ import Testing
             }
         }
         #expect(Keychain.token(for: Self.unreachable, service: service) == nil)
+        let retired = service + ".retired"
+        #expect(Keychain.token(for: Self.unreachable, service: retired) == "mock-token")
+        Keychain.deleteToken(for: Self.unreachable, service: retired)
 
         let mock = try await MockBoxProcess()
         defer { mock.stop() }
@@ -41,6 +44,7 @@ import Testing
             try await BrowserLogin.revokeRetired(endpoint: mock.endpoint, client: BrowserLogin.appClient, service: service)
         }
         #expect(mock.log().components(separatedBy: "revoked=mock-token").count == 2)
+        #expect(Keychain.token(for: mock.endpoint, service: retired) == nil)
     }
 
     @Test func aDeniedSignInEndsWithTheConsoleReason() async throws {
