@@ -11,6 +11,10 @@ COPY rootfs/usr/local/lib/cocoonbox/vault /tmp/cb-image/rootfs/usr/local/lib/coc
 COPY rootfs/etc/systemd/system/cocoonbox-vault.service /tmp/cb-image/rootfs/etc/systemd/system/cocoonbox-vault.service
 COPY rootfs/etc/systemd/system/cocoonbox-vault.path /tmp/cb-image/rootfs/etc/systemd/system/cocoonbox-vault.path
 COPY rootfs/etc/profile.d/cocoonbox-vault.sh /tmp/cb-image/rootfs/etc/profile.d/cocoonbox-vault.sh
+COPY rootfs/usr/local/lib/cocoonbox/github-git /tmp/cb-image/rootfs/usr/local/lib/cocoonbox/github-git
+COPY rootfs/etc/systemd/system/cocoonbox-github-git.service /tmp/cb-image/rootfs/etc/systemd/system/cocoonbox-github-git.service
+COPY rootfs/etc/systemd/system/cocoonbox-github-git.path /tmp/cb-image/rootfs/etc/systemd/system/cocoonbox-github-git.path
+COPY rootfs/etc/gitconfig /tmp/cb-image/rootfs/etc/gitconfig
 COPY desk/shuttle.sh /tmp/cb-image/desk/shuttle.sh
 COPY desk/rootfs/usr/local/bin/desk /tmp/cb-image/desk/rootfs/usr/local/bin/desk
 COPY desk/rootfs/usr/local/lib/cocoonbox/shuttle-config /tmp/cb-image/desk/rootfs/usr/local/lib/cocoonbox/shuttle-config
