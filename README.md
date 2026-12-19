@@ -52,7 +52,7 @@ make gate            # clean gate over the tracked files and the dependencies; e
 CI runs `make agent` on Linux and macOS, and clippy, the build and the lib tests on Windows. Linux-gated behaviour is verified on Linux; on macOS run the gates in the pinned Rust image (its Debian `nodejs` is not CI's Node 24.22.2), with the protoc, rsync, tmux and Node the build, the offload tests and the toolhost test need:
 
 ```bash
-docker run --rm -v "$PWD":/w -w /w/agent -e CB_NO_BROWSER=1 rust:1.98.0 \
+docker run --rm -v "$PWD":/w -w /w/agent -e CB_NO_BROWSER=1 rust:1.100.1 \
   sh -c 'apt-get update -qq && apt-get install -y -qq protobuf-compiler rsync tmux nodejs >/dev/null &&
     cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && NODE_BIN=$(command -v node) cargo test --locked'
 ```

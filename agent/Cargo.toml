@@ -2,7 +2,7 @@
 name = "cocoonbox-agent"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 description = "In-box agent for cocoonbox: agent loop, gRPC surface and tool host"
 license = "AGPL-3.0-only"
 publish = false
