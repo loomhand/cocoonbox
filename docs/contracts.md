@@ -633,7 +633,7 @@ An `ask` tool on the box door needs an approval:
 | `google-calendar` | `GOOGLE_CALENDAR` | `www.googleapis.com` | `Bearer <token>` | `Authorization: Bearer @GOOGLE_CALENDAR@`, in `$GOOGLE_OAUTH_ACCESS_TOKEN` |
 | `link` | `LINK_API` | `api.link.com` | `Bearer <token>` | `Authorization: Bearer cbc_link`: link-cli, with `LINK_ACCESS_TOKEN=cbc_link` |
 
-- An active `github` grant also sets the guest-visible flag `COCOONBOX_GH_GIT=1`. The image's git config file and the gh wrapper follow it.
+- An active `github` grant also sets the guest-visible flag `COCOONBOX_GH_GIT=1`. The image's git config file follows it, and on the desktop image the gh wrapper too.
 - An active `link` grant sets the guest-visible `COCOONBOX_CONNECT` to `NAME=placeholder;hosts;how` records in the vault's form: `LINK_ACCESS_TOKEN=cbc_link;api.link.com;Authorization:%20Bearer%20{} LINK_NO_REFRESH=1;;`. The image's vault render exports them in box shells like the vault's keys, and lists only records with hosts in the box agent's key list. The box never holds a refresh token, so link-cli cannot refresh; the api refreshes, and the egress entry carries the current token.
 - Flags change only on a running claim, since sandboxd refuses a guest change on a paused one.
 - Without an active grant, or after a lost one, the entries and the flag are removed.
