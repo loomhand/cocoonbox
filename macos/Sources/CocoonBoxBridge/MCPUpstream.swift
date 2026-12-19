@@ -80,7 +80,6 @@ final class MCPUpstream: Sendable {
         case 200, 202:
             return (bytes, http)
         case 404 where request.value(forHTTPHeaderField: "Mcp-Session-Id") != nil:
-            sessionID.withLock { $0 = nil }
             throw Failure.sessionExpired
         case let status:
             throw Failure.http(status)

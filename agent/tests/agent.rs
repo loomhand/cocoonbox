@@ -7085,6 +7085,27 @@ async fn restore_paths_copies_a_subtree_into_restored_and_touches_nothing_else()
 }
 
 #[tokio::test]
+async fn a_failed_restore_paths_leaves_no_staging_behind() {
+    let h = Harness::start(Vec::new()).await;
+    let (base, objects) = fake_store().await;
+    std::fs::create_dir_all(h.workspace.join("app")).unwrap();
+    std::fs::write(h.workspace.join("app/a.txt"), b"a").unwrap();
+    let planned = save(&h, &base, &objects, pb::Consistency::Live, "")
+        .await
+        .plan;
+    let paths = [format!("{}/app", h.workspace.display())];
+    let err = restore_paths(&h, &base, &planned.snapshot_id, &paths, "t", &[])
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("no url for chunk"), "{err:?}");
+    let left: Vec<_> = std::fs::read_dir(h.home.join("Restored"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left {left:?}");
+}
+
+#[tokio::test]
 async fn restore_paths_refuses_bad_scopes_before_writing() {
     let h = Harness::start(Vec::new()).await;
     let (base, objects) = fake_store().await;

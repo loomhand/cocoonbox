@@ -1,5 +1,5 @@
 #!/bin/bash
-# Applies ~user/.android/data.tar to /data once per verified tar; any failure leaves the old /data.
+# Applies ~user/.android/data.tar to /data once per verified tar; any failure leaves the old /data, and a verified tar that does not apply fails the unit.
 set -uo pipefail
 TOP=/var/lib/cocoonbox-android/fs
 DIR=/home/user/.android
@@ -26,8 +26,9 @@ if ! (cd "$DIR" && sha256sum --quiet -c data.tar.sha256 >/dev/null 2>&1); then
 	log "refused data.tar $sum: it does not match data.tar.sha256; /data stays"
 	exit 0
 fi
-/usr/local/lib/cocoonbox/android-mount || { log "mount /data failed"; exit 0; }
+/usr/local/lib/cocoonbox/android-mount || { log "mount /data failed"; exit 1; }
 running=false
+failed=0
 if systemctl -q is-active docker.service; then
 	running=true
 	systemctl stop cocoonbox-redroid.service || { log "stop cocoonbox-redroid failed; /data stays"; exit 1; }
@@ -36,18 +37,16 @@ btrfs -q subvolume delete "$TOP/new" >/dev/null 2>&1 || true
 btrfs -q subvolume delete "$TOP/old" >/dev/null 2>&1 || true
 if btrfs -q subvolume create "$TOP/new" &&
 	tar -C "$TOP/new" --numeric-owner --xattrs --xattrs-include='*' -xpf "$DIR/data.tar"; then
-	if umount "$DATA" && mv "$TOP/data" "$TOP/old" && mv "$TOP/new" "$TOP/data" && mount --bind "$TOP/data" "$DATA"; then
-		if echo "$sum" > "$STAMP"; then
-			btrfs -q subvolume delete "$TOP/old" >/dev/null 2>&1 || true
-			log "applied data.tar $sum"
-		else
-			log "applied data.tar $sum, but writing its stamp failed; the old /data stays until the next apply"
-		fi
+	if umount "$DATA" && mv "$TOP/data" "$TOP/old" && mv "$TOP/new" "$TOP/data" && mount --bind "$TOP/data" "$DATA" && echo "$sum" > "$STAMP"; then
+		btrfs -q subvolume delete "$TOP/old" >/dev/null 2>&1 || true
+		log "applied data.tar $sum"
 	else
+		failed=1
 		log "swap to data.tar $sum failed; /data stays"
 		rollback || { log "putting the old /data back failed; Android stays stopped"; exit 1; }
 	fi
 else
+	failed=1
 	log "extract of data.tar $sum failed; /data stays"
 fi
 btrfs -q subvolume delete "$TOP/new" >/dev/null 2>&1 || true
@@ -55,4 +54,4 @@ mountpoint -q "$DATA" || { log "/data is not mounted; Android stays stopped"; ex
 if [ "$running" = true ]; then
 	systemctl start cocoonbox-redroid.service || log "start cocoonbox-redroid failed"
 fi
-exit 0
+exit $failed

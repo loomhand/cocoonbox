@@ -152,6 +152,11 @@ struct PlaceArgs {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct DiscardArgs {
+    staging: PathBuf,
+}
+
 /// `state_walk`: every file, directory and symlink under the roots, sorted, minus exclusions, as JSON in data frames.
 pub async fn walk<W: AsyncWrite + Unpin>(args: Value, w: &mut W) -> Result<(), String> {
     let a: WalkArgs = rpc::parse(args)?;
@@ -282,6 +287,16 @@ pub async fn place(args: Value) -> Result<String, String> {
     })
     .await
     .map_err(|e| format!("place task: {e}"))?
+}
+
+pub async fn discard(args: Value) -> Result<String, String> {
+    let a: DiscardArgs = rpc::parse(args)?;
+    tokio::task::spawn_blocking(move || {
+        remove_tree(&a.staging).map_err(|e| format!("remove {}: {e}", a.staging.display()))
+    })
+    .await
+    .map_err(|e| format!("discard task: {e}"))??;
+    Ok("discarded".to_owned())
 }
 
 async fn send_walk<W: AsyncWrite + Unpin>(entries: &[Entry], w: &mut W) -> Result<(), String> {
@@ -545,10 +560,10 @@ fn walk_root(root: &Root, excludes: &Excludes, skip: &HashSet<String>, out: &mut
                     .ok()
                     .map(|t| t.to_string_lossy().into_owned());
                 (Kind::Symlink, target)
-            } else if ft.is_dir() {
+            } else if ft.is_dir() && child.file_name().to_str().is_some() {
                 stack.push(path.clone());
                 (Kind::Dir, None)
-            } else if ft.is_file() {
+            } else if ft.is_file() || ft.is_dir() {
                 (Kind::File, None)
             } else {
                 continue;
@@ -852,6 +867,23 @@ mod tests {
             );
             sys::set_mode(&root.join(d), 0o755).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_folder_whose_name_is_not_utf8_is_walked_as_a_file_so_the_save_lists_it_as_skipped() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"\xce\xc4"));
+        fs::create_dir(&odd).unwrap();
+        fs::write(odd.join("a.txt"), "x").unwrap();
+        let entries = walked(serde_json::json!({
+            "roots": [{"name": "home", "path": dir.path()}],
+            "excludes": Excludes::default(),
+        }))
+        .await;
+        let kinds: Vec<_> = entries.iter().map(|e| (e.path.as_str(), e.kind)).collect();
+        assert_eq!(kinds, [("\u{fffd}\u{fffd}", Kind::File)]);
     }
 
     #[tokio::test]

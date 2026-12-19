@@ -858,6 +858,24 @@ async fn a_lost_session_restarts_from_the_newest_progress_hand_over() {
 }
 
 #[tokio::test]
+async fn a_restarted_session_keeps_the_messages_queued_before_it_was_lost() {
+    let b = TestBox::start(false).await;
+    b.start_session("FIRST").await;
+    let queued = b
+        .call(json!({"op": "send", "repo": REPO, "body": "SECOND\n"}))
+        .await;
+    assert_eq!(queued["delivery"], "queued", "{queued}");
+    std::fs::remove_file(b.fake.join(format!("sessions/cb-off-{REPO}-claude"))).unwrap();
+    let resp = b.call(json!({"op": "restart", "repo": REPO})).await;
+    assert_eq!(resp["delivery"], "started", "{resp}");
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(b.layout.state.join(REPO).join("session.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["queue"], json!(["SECOND\n"]));
+}
+
+#[tokio::test]
 async fn a_rescan_after_a_restore_restarts_the_restored_sessions_at_once() {
     let b = TestBox::start(true).await;
     let staged = b.layout.state.with_extension("restored");

@@ -318,8 +318,14 @@ func (s *Service) refresh(ctx context.Context, old *grant, stale string, force b
 			access = sec.AccessToken
 			return nil, nil
 		}
-		if g.status != statusActive || sec.RefreshToken == "" {
+		if g.status != statusActive {
 			return nil, errReconnect
+		}
+		if sec.RefreshToken == "" {
+			logger.Warnf(ctx, "grant %s of %s (%s) needs a reconnect: its token is due for a refresh and it has no refresh token", g.id, g.user, g.connector)
+			g.status = statusReconnect
+			lost = g
+			return g, errReconnect
 		}
 		c, err := s.client(g, sec)
 		if err != nil {

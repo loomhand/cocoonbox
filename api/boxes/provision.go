@@ -35,6 +35,7 @@ const (
 )
 
 var (
+	errBoxUnknown    = errors.New("the registry does not know the box yet")
 	errEnvMissing    = errors.New("host-only entries stay missing after the push")
 	errProvisionBusy = errors.New("another push into the machine is under way")
 )
@@ -181,6 +182,9 @@ func (s *Service) provisionMachine(ctx context.Context, m machines.Machine, reke
 	}
 	if wakeOf(cur) != "" && !cur.EnvMissing && !rekey {
 		return nil
+	}
+	if !s.registry.HasBox(cur.Owner, boxOfMachine(cur.ID)) {
+		return errBoxUnknown
 	}
 	logger := log.WithFunc("boxes.Service.provisionMachine").WithField("machine", m.ID)
 	var lastErr error

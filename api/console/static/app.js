@@ -28,6 +28,15 @@ async function load() {
     me = await api("GET", "me");
   } catch (e) {
     if (e.status !== 401) notice(e.message, true);
+    $("share-link").hidden = true;
+    $("share-url").textContent = "";
+    $("share-mcp").textContent = "";
+    $("token").hidden = true;
+    $("token").textContent = "";
+    for (const id of ["invite-link", "invite-token"]) {
+      $(id).hidden = true;
+      $(id).textContent = "";
+    }
     $("whoami").textContent = "";
     $("logout").hidden = true;
     $("github-login").hidden = !providers?.github;
@@ -450,8 +459,6 @@ click("revoke-token", async () => {
 click("sign-out-everywhere", async () => {
   if (!confirm("Sign out everywhere? This page, the CLI, the app, scripts with the personal token and every agent must sign in again.")) return;
   await api("POST", "me/sign-out-everywhere");
-  $("token").hidden = true;
-  $("token").textContent = "";
   await load();
   notice("Signed out everywhere.");
 });
@@ -511,15 +518,6 @@ submit("invite-form", async (f) => {
 
 $("logout").addEventListener("click", async () => {
   await api("POST", "logout").catch(() => {});
-  $("share-link").hidden = true;
-  $("share-url").textContent = "";
-  $("share-mcp").textContent = "";
-  $("token").hidden = true;
-  $("token").textContent = "";
-  for (const id of ["invite-link", "invite-token"]) {
-    $(id).hidden = true;
-    $(id).textContent = "";
-  }
   await load().catch((e) => notice(e.message, true));
 });
 

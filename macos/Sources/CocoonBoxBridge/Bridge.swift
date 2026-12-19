@@ -149,7 +149,7 @@ public actor Bridge {
             deleted = try? await resolve(ref)
         }
         let done = await forward(id, params)
-        if name == "box_create" || name == "box_delete" { ids = [:] }
+        if ["box_create", "box_delete", "box_list"].contains(name) { ids = [:] }
         if let deleted, done {
             await sessions.removeValue(forKey: deleted)?.close()
             if defaultBox == deleted { defaultBox = nil }
@@ -231,8 +231,13 @@ public actor Bridge {
     // readResource reads a resource of the default box, waking it as a box tool does.
     private func readResource(_ id: Any, _ params: [String: Any]) async {
         do {
-            let upstream = try await readyBox(try await target(nil), progress: nil)
-            relay(id, try await call(upstream, "resources/read", params))
+            let box = try await target(nil)
+            do {
+                relay(id, try await call(try await readyBox(box, progress: nil), "resources/read", params))
+            } catch MCPUpstream.Failure.sessionExpired {
+                sessions[box] = nil
+                relay(id, try await call(try await readyBox(box, progress: nil), "resources/read", params))
+            }
         } catch let failure as ToolFailure {
             let text = (failure.result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "\(failure.result)"
             send(["jsonrpc": "2.0", "id": id, "error": ["code": -32603, "message": text]])

@@ -33,6 +33,7 @@ install -d -m 0755 /etc/systemd/system/gw.service.d
 printf '[Service]\nOOMScoreAdjust=-900\n' > /etc/systemd/system/gw.service.d/oom.conf
 systemctl daemon-reload
 systemctl enable --now cb-host-net.service cb-residential-fwd.service gw.service >/dev/null
+cmp -s "$BIN" "/proc/$(systemctl show -p MainPID --value gw.service)/exe" || systemctl restart gw.service
 admin() { printf 'header = "Authorization: Bearer %s"\n' "$(cat /etc/gw/admin-token)" | curl -fsS --noproxy '*' -K - http://10.203.0.1:18090/admin/config; }
 for _ in $(seq 1 20); do admin >/dev/null 2>&1 && break; sleep 0.5; done
 admin | python3 -c 'import json, sys; print("gw config version", json.load(sys.stdin)["version"])'

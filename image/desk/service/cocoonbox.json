@@ -35,6 +35,7 @@
   {"name": "shell", "description": "The box toolhost's shell call.", "input_schema": {"type": "object"}, "mcp": false},
   {"name": "shell_close", "description": "The box toolhost's shell_close call.", "input_schema": {"type": "object"}, "mcp": false},
   {"name": "state_apply", "description": "The box toolhost's state_apply call.", "input_schema": {"type": "object"}, "mcp": false},
+  {"name": "state_discard", "description": "The box toolhost's state_discard call.", "input_schema": {"type": "object"}, "mcp": false},
   {"name": "state_place", "description": "The box toolhost's state_place call.", "input_schema": {"type": "object"}, "mcp": false},
   {"name": "state_read", "description": "The box toolhost's state_read call.", "input_schema": {"type": "object"}, "mcp": false},
   {"name": "state_swap", "description": "The box toolhost's state_swap call.", "input_schema": {"type": "object"}, "mcp": false},

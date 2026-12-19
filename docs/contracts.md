@@ -194,11 +194,11 @@ History travels as a bundle in the stream, never by rsync: `git bundle create <s
 1. `offload send --repo K --back [--interrupt]`, unless the outbox already holds this offload's `back`.
 2. `offload read --repo K --since N --wait S`, repeated until a `back` entry, for at most 540 s in all; then `back` fails (exit 1) with the session's status, and BACK stays queued for the CLI's next idle.
 3. `GIT_SSH_COMMAND="cocoonbox rsh --box B" GIT_SSH_VARIANT=simple git fetch box:/workspace/<name> '+refs/heads/*:refs/cocoonbox/box/*' '+refs/cocoonbox/back/<id>:refs/cocoonbox/back/<id>'`.
-4. Merge against S: fast-forward when the local repo still equals S, else a clean `git merge-tree --write-tree` applied uncommitted, else the branch `cocoonbox/back-<UTC yyyymmddThhmmssZ>` at S' and an untouched tree.
+4. `offload end --repo K`.
+5. Merge against S: fast-forward when the local repo still equals S, else a clean `git merge-tree --write-tree` applied uncommitted, else the branch `cocoonbox/back-<UTC yyyymmddThhmmssZ>` at S' and an untouched tree.
    - **Fast-forward:** the work tree moves from S to S'. The uncommitted state it replaces is the one the box started from, kept in S.
    - **Clean merge:** a merge that would change a path the user changed since HEAD (staged, unstaged or untracked) takes the branch path instead, so uncommitted local work is never touched. The merged tree is applied uncommitted; when the local HEAD is still S's parent and the box HEAD descends from it, the branch moves to the box HEAD, so the box's commits stay commits.
    - **Moving the branch:** first `refs/cocoonbox/pre-back/<id>` → the old HEAD. The new index (the staged changes carried over, else the box HEAD's tree) is built aside and held as git's `index.lock` before the work tree changes; a held lock, or a patch that does not apply, changes nothing.
-5. `offload end --repo K`.
 
 **Verbs.** stdout is one JSON line: `{"ok":true,…}`, or `{"ok":false,"code":"usage|refused|failed|delivery_unconfirmed|inbox","error":"<one line>"}`. stderr carries progress for a human. Neither ever carries a secret; only `read` carries message bodies. Exit codes: 0 done; 1 `failed`, rolled back as stated, or `delivery_unconfirmed` (with `seq` and `"delivery":"unconfirmed"`); 2 `usage`; 3 `refused`, nothing changed; 4 `inbox`, the inbox is not running. A `begin` refusal also carries `findings` (the box-side blocks, `[{"check","outcome":"block\|warn","detail"}]`) and `cli` next to `error`.
 
@@ -292,6 +292,7 @@ History travels as a bundle in the stream, never by rsync: `git bundle create <s
 | Box tools missing | `begin` | `git`, `rsync`, `tmux`, `mise` on a login shell's `PATH` | block |
 | Box CLI missing or signed out | `begin` | `claude --version`, `claude auth status`; `codex --version`, `codex login status` | block, naming the app's "Install <CLI> in Box…" (the vendor's official installer over rsh, into `/home/user`) when missing and "Sign In to <CLI> in the Box…" when signed out; both accounts shown when they differ |
 | Unreturned or busy copy | `begin` | copy states | block: "bring the last offload back first" |
+| Another box holds the work | Mac | the repo's record on this Mac names another box | warn: a new offload replaces that record |
 | Three box sessions running | `begin` | inbox status | block |
 | macOS-only work | Mac | `*.xcodeproj`, `*.xcworkspace`, a `Package.swift` with only Apple platforms, `Podfile`, `fastlane/`; a hand-over Commands line running `xcodebuild`, `xcrun`, `security`, `launchctl` or `open` | block when a Commands line needs it; warn when the repo only contains an Apple target |
 | Local services | Mac | listening TCP ports (`lsof -iTCP -sTCP:LISTEN`) named in the repo's config, `.env*` or compose files; a running `docker compose` project of the repo | warn, per service and port |

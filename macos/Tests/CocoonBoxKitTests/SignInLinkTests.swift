@@ -53,6 +53,12 @@ import Testing
         #expect(SignInLink.find(in: "\u{1B}]8;;https://evil.example/\u{07}sign in\u{1B}]8;;\u{07}\r\n", kind: .claude) == nil)
     }
 
+    @Test func aLinkCutByTheEndOfTheOutputWaitsForItsRest() {
+        let link = "https://claude.ai/oauth/authorize?code=true&state=s1"
+        #expect(SignInLink.find(in: String(link.dropLast(6)), kind: .claude) == nil)
+        #expect(SignInLink.find(in: link + "\r\n", kind: .claude)?.absoluteString == link)
+    }
+
     @Test func trailingPunctuationIsNotPartOfTheLink() {
         #expect(SignInLink.find(in: "Visit https://auth.openai.com/codex/device.\n", kind: .codex)?.absoluteString == "https://auth.openai.com/codex/device")
     }

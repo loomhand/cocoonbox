@@ -210,6 +210,7 @@ mod tests {
             "state_apply",
             "state_swap",
             "state_place",
+            "state_discard",
             "state_read",
             "state_write",
             "exec",

@@ -47,7 +47,7 @@ pub(super) async fn get_retrying(http: &reqwest::Client, url: &str) -> Result<By
             .await?
             .bytes()
             .await
-            .map_err(|e| Failure::Transient(format!("get body: {}", causes(&e))))
+            .map_err(|e| Failure::Transient(format!("get body: {}", causes(e))))
     })
     .await
 }
@@ -86,7 +86,7 @@ async fn send_once(
         Ok(r) if r.status().is_success() => Ok(r),
         Ok(r) if !retryable(r.status()) => Err(Failure::Final(format!("{label}: {}", r.status()))),
         Ok(r) => Err(Failure::Transient(format!("{label}: {}", r.status()))),
-        Err(e) => Err(Failure::Transient(format!("{label}: {}", causes(&e)))),
+        Err(e) => Err(Failure::Transient(format!("{label}: {}", causes(e)))),
     }
 }
 
@@ -96,9 +96,10 @@ fn retryable(status: reqwest::StatusCode) -> bool {
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS
 }
 
-fn causes(e: &dyn std::error::Error) -> String {
+fn causes(e: reqwest::Error) -> String {
+    let e = e.without_url();
     let mut out = e.to_string();
-    let mut next = e.source();
+    let mut next = std::error::Error::source(&e);
     while let Some(c) = next {
         out.push_str(": ");
         out.push_str(&c.to_string());
@@ -135,6 +136,20 @@ mod tests {
         for _ in 0..ATTEMPTS {
             assert!(accepted.recv().await.is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_refuses_the_connection_is_reported_without_the_presigned_url() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/chunk?X-Amz-Signature=secret",
+            listener.local_addr().unwrap()
+        );
+        drop(listener);
+        let http = store_client(Duration::from_secs(1), Duration::from_secs(1)).unwrap();
+        let err = get_retrying(&http, &url).await.unwrap_err();
+        assert!(err.starts_with("get: "), "{err}");
+        assert!(!err.contains("X-Amz-Signature"), "{err}");
     }
 
     #[tokio::test]

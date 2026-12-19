@@ -148,6 +148,9 @@ const SNAPSHOT_JS: &str = r#"((plans) => {
     || (el.tagName === 'INPUT' ? '' : el.innerText) || (plans ? iconName(el) : '') || '', 80);
   const named = [];
   const pad = (d) => '  '.repeat(Math.min(d, 8));
+  const walkShadows = (el, depth) => {
+    for (const c of [el, ...el.querySelectorAll('*')]) if (c.shadowRoot && !c.closest('[aria-hidden="true"]')) walk(c.shadowRoot, depth);
+  };
   const walk = (root, depth, inside = false, pointer = false) => {
     for (const el of root.children) {
       if (out.length > MAX) { truncated = true; return; }
@@ -167,7 +170,7 @@ const SNAPSHOT_JS: &str = r#"((plans) => {
         const name = nameOf(el);
         if (plans) named.push({ i: out.length, el, key: `${role}\u0000${name}`, name });
         let line = `${pad(depth)}- ${role} "${name}" [ref=${ref}]`;
-        if (el.disabled) line += ' disabled';
+        if (el.disabled || el.matches(':disabled')) line += ' disabled';
         if (el.checked) line += ' checked';
         if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
           if (el.type === 'password') line += ' value=<redacted>';
@@ -192,11 +195,13 @@ const SNAPSHOT_JS: &str = r#"((plans) => {
         headings++;
         out.push(`${pad(depth)}- heading "${clip(el.innerText, 150)}" [level=${level}]`);
         if (nested) walk(el, depth + 1, false, st.cursor === 'pointer');
+        else walkShadows(el, depth + 1);
         continue;
       }
       if (!nested && (TEXT_TAGS.has(el.tagName) || el.children.length === 0)) {
         const t = clip(el.innerText, 200);
         if (t) out.push(`${pad(depth)}- text "${t}"`);
+        walkShadows(el, depth + 1);
         continue;
       }
       walk(el, depth + 1, false, st.cursor === 'pointer');
@@ -243,6 +248,7 @@ const POINT_JS: &str = r#"((ref) => {
 const FOCUS_JS: &str = r#"((ref, clear) => {
   const el = window.__cbRefs && window.__cbRefs.get(ref);
   if (!el || !el.isConnected || !el.ownerDocument.defaultView) throw new Error(`unknown or stale ref ${ref}; take a new browser_snapshot`);
+  if (el.disabled || el.matches(':disabled')) throw new Error(`${ref} is disabled`);
   el.scrollIntoView({ block: 'center' });
   el.focus();
   if (clear) {
@@ -270,6 +276,7 @@ const CHOOSE_JS: &str = r#"((ref, text) => {
   const el = window.__cbRefs && window.__cbRefs.get(ref);
   if (!el || !el.isConnected || !el.ownerDocument.defaultView) throw new Error(`unknown or stale ref ${ref}; take a new browser_snapshot`);
   if (el.tagName !== 'SELECT') return null;
+  if (el.disabled || el.matches(':disabled')) throw new Error(`${ref} is disabled`);
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const want = norm(text);
   const opts = [...el.options].filter((o) => !o.disabled);
@@ -2888,6 +2895,47 @@ pub(super) mod tests {
             b.run("a", "browser_close", json!({})).await.unwrap();
         }
         assert!(sizes[0] <= sizes[1], "{sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_shows_a_leaf_hosts_shadow_root_and_a_disabled_field_takes_no_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((bin, _chrome)) = headless_chrome(dir.path()) else {
+            return;
+        };
+        let url = format!(
+            "http://127.0.0.1:{}/",
+            page_server(
+                "<!doctype html><title>order</title><input aria-label=first><fieldset disabled><input aria-label=second></fieldset><p id=host></p><ul><li>Terms <span id=inner></span><b aria-hidden=true><span id=veiled></span></b></li></ul>\
+                 <script>host.attachShadow({mode: 'open'}).innerHTML = '<button>Pay</button>';\
+                 inner.attachShadow({mode: 'open'}).innerHTML = '<button>Agree</button>';\
+                 veiled.attachShadow({mode: 'open'}).innerHTML = '<button>Ghost</button>'</script>",
+            )
+            .await
+        );
+        let b = Browser::new(bin, dir.path().join("p"), free_port(), false);
+        let snap = b
+            .run("a", "browser_navigate", json!({"url": url}))
+            .await
+            .unwrap();
+        assert!(snap.contains("button \"Pay\" [ref=e3]"), "{snap}");
+        assert!(
+            snap.contains("text \"Terms\"")
+                && snap.contains("button \"Agree\" [ref=e4]")
+                && !snap.contains("Ghost"),
+            "{snap}"
+        );
+        b.run("a", "browser_type", json!({"ref": "e1", "text": "Ada"}))
+            .await
+            .unwrap();
+        let err = b
+            .run("a", "browser_type", json!({"ref": "e2", "text": "Bob"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("e2 is disabled"), "{err}");
+        let snap = b.run("a", "browser_snapshot", json!({})).await.unwrap();
+        assert!(snap.contains("value=\"Ada\""), "{snap}");
+        b.run("a", "browser_close", json!({})).await.unwrap();
     }
 
     #[tokio::test]
