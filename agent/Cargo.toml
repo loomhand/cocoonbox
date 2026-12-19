@@ -2,7 +2,7 @@
 name = "cocoonbox-agent"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 description = "In-box agent for cocoonbox: agent loop, gRPC surface and tool host"
 license = "AGPL-3.0-only"
 publish = false
@@ -26,7 +26,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 shuttle-desk-core = { git = "https://github.com/loomhand/shuttle", tag = "v0.1.67" }
-tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "fs", "signal"] }
 tokio-stream = { version = "0.1", default-features = false }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
@@ -36,6 +35,9 @@ tonic-prost = "0.14"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 zstd = { version = "0.14", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+tar = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
