@@ -619,7 +619,7 @@ extension Bridge {
         switch error {
         case let failure as ToolFailure: failure.result
         case let gone as BoxGone: ToolFailure("The box \(gone.name) was deleted; box_list lists your boxes.").result
-        case MCPUpstream.Failure.http(404): ToolFailure("cocoonbox has no box \(box) for you; it may have been deleted. box_list lists your boxes.").result
+        case MCPUpstream.Failure.http(404) where !box.isEmpty: ToolFailure("cocoonbox has no box \(box) for you; it may have been deleted. box_list lists your boxes.").result
         default: ToolFailure("Could not reach the box: \(error)").result
         }
     }
