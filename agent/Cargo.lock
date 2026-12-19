@@ -1615,8 +1615,8 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shuttle-desk-core"
-version = "0.1.69"
-source = "git+https://github.com/loomhand/shuttle?tag=v0.1.69#b7e61a8510b137fd536d6c18622035c27f0faae7"
+version = "0.1.70"
+source = "git+https://github.com/loomhand/shuttle?tag=v0.1.70#9a8fe7b07da876a65e24429897a5ead2f86ff101"
 dependencies = [
  "png",
  "serde",
