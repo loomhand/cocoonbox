@@ -1205,7 +1205,7 @@ How it works:
   sandboxd accepts a `guest: false` change even on a paused or hibernated claim.
 - A request between a wake and that incarnation's provisioning can carry the token the box was hibernated with, when the hibernation outlasted it.
 - The service layer reaches sandboxd only through `machines.SetCredentials(id, Credentials{Secrets, Flags})`. The sandboxd backend writes only entries that changed. A pool that refuses them (400, a pool that does not intercept) is tried again only when the values change.
-- A claim holding a GitHub or Google grant has github.com and api.github.com, or www.googleapis.com, intercepted for all its traffic, Chrome's included, over HTTP/1.1. gRPC to those hosts breaks for that claim only.
+- A claim holding a GitHub or Google grant has github.com and api.github.com, or www.googleapis.com, intercepted for all its traffic, Chrome's included, over HTTP/1.1. Android's own connections are the exception: they reach the proxy by address. gRPC to those hosts breaks for that claim only.
 
 Limits, from sandboxd's code:
 - Inside an intercepted tunnel, only HTTP/1.1 is served (`sandboxd/egress/intercept.go:32`).

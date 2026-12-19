@@ -1,6 +1,5 @@
 [Unit]
-Description=cocoonbox Android (redroid container, egress proxy, remote view)
-After=cocoonbox-android-proxy.socket
+Description=cocoonbox Android (redroid container, DNS and TCP redirect, remote view)
 
 [Service]
 Type=oneshot

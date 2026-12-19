@@ -41,6 +41,6 @@ grep -Fq '"Name":"/redroid"' "${cfgs[0]}"
 grep -Fq '"androidboot.use_memfd=0"' "${cfgs[0]}"
 grep -Fq '"5555/tcp":[{"HostIp":"127.0.0.1"' "$(dirname "${cfgs[0]}")/hostconfig.json"
 [ -z "$(find /var/lib/docker/vfs/dir -maxdepth 5 -path '*/priv-app/PrebuiltGmsCore' -print -quit)" ]
-for u in cocoonbox-android.path cocoonbox-android-proxy.socket cocoonbox-session.service cocoonbox-vault.path cocoonbox-vault.service cocoonbox-github-git.path cocoonbox-github-git.service shuttle.service; do systemctl is-enabled -q "$u"; done
+for u in cocoonbox-android.path cocoonbox-session.service cocoonbox-vault.path cocoonbox-vault.service cocoonbox-github-git.path cocoonbox-github-git.service shuttle.service; do systemctl is-enabled -q "$u"; done
 systemctl is-enabled -q docker.service && exit 1
 echo android-base-verify=ok

@@ -1,5 +1,5 @@
 [Unit]
-Description=cocoonbox TCP redirect for Android (connections that ignore the proxy go through it as CONNECT) on the docker bridge
+Description=cocoonbox TCP redirect for Android (every connection goes through the egress proxy as CONNECT) on the docker bridge
 After=docker.service
 
 [Service]
@@ -7,3 +7,4 @@ User=redsocks
 ExecStart=/usr/sbin/redsocks -c /etc/cocoonbox/android-redsocks.conf
 Restart=always
 RestartSec=1
+LimitNOFILE=65536

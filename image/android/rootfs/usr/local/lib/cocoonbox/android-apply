@@ -53,5 +53,6 @@ btrfs -q subvolume delete "$TOP/new" >/dev/null 2>&1 || true
 mountpoint -q "$DATA" || { log "/data is not mounted; Android stays stopped"; exit 1; }
 if [ "$running" = true ]; then
 	systemctl start cocoonbox-redroid.service || { failed=1; log "start cocoonbox-redroid failed"; }
+	systemctl --no-block restart cocoonbox-android.service
 fi
 exit $failed
