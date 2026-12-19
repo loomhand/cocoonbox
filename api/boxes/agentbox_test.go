@@ -120,6 +120,21 @@ func TestAnAgentBoxGetsNoKeysConnectCredentialsOrDoorKey(t *testing.T) {
 	}
 }
 
+func TestAMachineOfABoxTheRegistryLacksWaitsForItsProvisioning(t *testing.T) {
+	svc, fake := newCredentialService(t)
+	const unseen = "cb-unseen"
+	fake.put(machines.Machine{ID: unseen, Owner: alice, State: machines.StateRunning, Incarnation: "vm1"})
+	svc.provisionStale(t.Context())
+	for _, e := range fake.execCalls() {
+		if e.machine == unseen {
+			t.Errorf("provisioned %s as %+v before the registry knew its box", unseen, e)
+		}
+	}
+	if n := pushesTo(fake, unseen); n != 0 {
+		t.Errorf("credential pushes to %s = %d, want 0", unseen, n)
+	}
+}
+
 func TestAnAgentCreateRecordsItsBoxFirstAndSkipsTheOwnersLimits(t *testing.T) {
 	fake := newFakeMachines()
 	fake.put(machines.Machine{ID: aliceBox, Owner: alice, State: machines.StateRunning})

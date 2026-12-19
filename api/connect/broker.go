@@ -318,8 +318,13 @@ func (s *Service) refresh(ctx context.Context, old *grant, stale string, force b
 			access = sec.AccessToken
 			return nil, nil
 		}
-		if g.status != statusActive || sec.RefreshToken == "" {
+		if g.status != statusActive {
 			return nil, errReconnect
+		}
+		if sec.RefreshToken == "" {
+			g.status = statusReconnect
+			lost = g
+			return g, errReconnect
 		}
 		c, err := s.client(g, sec)
 		if err != nil {

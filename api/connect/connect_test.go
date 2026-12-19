@@ -552,6 +552,25 @@ func TestARefusedCredentialIsRefreshedOnceAndALostGrantNeedsAReconnect(t *testin
 	}
 }
 
+func TestAnExpiringTokenWithoutARefreshTokenNeedsAReconnect(t *testing.T) {
+	env := newEnv(t)
+	env.connect(t)
+	g, sec := env.grant(t), env.secrets(t)
+	sec.RefreshToken = ""
+	sealed, err := env.svc.seal.seal(t.Context(), g.user, *sec, grantData(g.id, g.user, g.connector))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.exec(t, "UPDATE connect_grants SET sealed = $1, token_expires_at = now() + interval '1 minute'", sealed)
+	out, err := call(t.Context(), env.svc, modeB, listItems, nil, "")
+	if err != nil || !strings.Contains(out.Content[0].Text, "Reconnect mock") {
+		t.Fatalf("Call with an expiring token = %+v, %v", out, err)
+	}
+	if g := env.grant(t); g.status != statusReconnect {
+		t.Errorf("status = %s, want %s", g.status, statusReconnect)
+	}
+}
+
 func TestAReconnectKeepsNewCredentialsOutOfAnOldCall(t *testing.T) {
 	for _, moved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("moved=%t", moved), func(t *testing.T) {
