@@ -29,9 +29,9 @@ until [ "$(adb -s "$S" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r'
 	sleep 1
 done
 # su1000 runs scrcpy as the system uid, whose mirror also shows FLAG_SECURE windows; su1000 needs adbd as root
-adb -s "$S" root >/dev/null 2>&1 || true
 until [ "$(adb -s "$S" shell id -u 2>/dev/null | tr -d '\r')" = 0 ]; do
 	adb connect "$S" >/dev/null 2>&1 || true
+	adb -s "$S" root >/dev/null 2>&1 || true
 	sleep 1
 done
 cleanup
