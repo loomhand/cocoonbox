@@ -473,6 +473,7 @@ type fakeRegistry struct {
 	flavorErr  error
 	disabled   map[string]bool
 	stored     map[string]bool
+	gone       map[string]bool
 	accountErr error
 }
 
@@ -501,8 +502,10 @@ func (r *fakeRegistry) AccountDisabled(_ context.Context, owner string) (bool, e
 	return r.disabled[owner] || r.stored[owner], r.accountErr
 }
 
-func (r *fakeRegistry) AccountExists(context.Context, string) (bool, error) {
-	return true, nil
+func (r *fakeRegistry) AccountExists(_ context.Context, owner string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.gone[owner], nil
 }
 
 func (r *fakeRegistry) SyncUser(context.Context, string) error {
