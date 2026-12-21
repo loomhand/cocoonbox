@@ -86,7 +86,7 @@ func TestTheConfiguredMaxBoxesHoldsForEveryUserWithoutItsOwn(t *testing.T) {
 			t.Errorf("tenant cap of %s = %d, want %d", id, got, want)
 		}
 	}
-	opts.MaxBoxes = maxBoxesCap + 1
+	opts.MaxBoxes = MaxBoxesCap + 1
 	if _, err := Open(t.Context(), opts); err == nil {
 		t.Error("Open with max boxes past the cap succeeded")
 	}

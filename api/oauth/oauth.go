@@ -67,7 +67,6 @@ const (
 	accessTTL              = time.Hour
 	codeTTL                = time.Minute
 	usedEvery              = time.Minute
-	maxBoxesLimit          = 16
 	maxDeviceName          = 64
 )
 
@@ -109,8 +108,8 @@ type Caps struct {
 
 func (c Caps) check() error {
 	switch {
-	case c.MaxBoxes < 1 || c.MaxBoxes > maxBoxesLimit:
-		return fmt.Errorf("%w: max boxes must be in 1..%d", ErrInvalid, maxBoxesLimit)
+	case c.MaxBoxes < 1 || c.MaxBoxes > users.MaxBoxesCap:
+		return fmt.Errorf("%w: max boxes must be in 1..%d", ErrInvalid, users.MaxBoxesCap)
 	case c.MaxRunning < 1 || c.MaxRunning > c.MaxBoxes:
 		return fmt.Errorf("%w: max running must be in 1..max boxes", ErrInvalid)
 	case !slices.Contains(grantDays, c.Days):

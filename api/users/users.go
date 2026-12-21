@@ -29,6 +29,7 @@ const (
 	// TokenPrefix starts every API token and device token.
 	TokenPrefix  = "cb_"
 	EndedChannel = "cocoonbox_ended"
+	MaxBoxesCap  = 16
 
 	idPrefix     = "u-"
 	idBytes      = 6
@@ -36,7 +37,6 @@ const (
 	sessionTTL   = 12 * time.Hour
 	minPassword  = 8
 	maxPassword  = 72
-	maxBoxesCap  = 16
 	defaultBoxes = 1
 
 	tokenMissInterval = 100 * time.Millisecond
@@ -237,8 +237,8 @@ func Open(ctx context.Context, opts Options) (*Service, error) {
 		return nil, err
 	}
 	maxBoxes := cmp.Or(opts.MaxBoxes, defaultBoxes)
-	if maxBoxes > maxBoxesCap {
-		return nil, fmt.Errorf("max boxes %d is past the %d a user may have", maxBoxes, maxBoxesCap)
+	if maxBoxes > MaxBoxesCap {
+		return nil, fmt.Errorf("max boxes %d is past the %d a user may have", maxBoxes, MaxBoxesCap)
 	}
 	st, err := openStore(ctx, opts.DSN, opts.EnsureLimit, maxBoxes)
 	if err != nil {
@@ -821,8 +821,8 @@ func (s *Service) admissible(nu NewUser) ([]byte, error) {
 	switch {
 	case !idPattern.MatchString(nu.ID):
 		return nil, fmt.Errorf("%w: id %q is not a sandboxd tenant name", ErrInvalid, nu.ID)
-	case nu.MaxAgentBoxes != nil && (*nu.MaxAgentBoxes < 1 || *nu.MaxAgentBoxes > maxBoxesCap):
-		return nil, fmt.Errorf("%w: max agent boxes must be in 1..%d", ErrInvalid, maxBoxesCap)
+	case nu.MaxAgentBoxes != nil && (*nu.MaxAgentBoxes < 1 || *nu.MaxAgentBoxes > MaxBoxesCap):
+		return nil, fmt.Errorf("%w: max agent boxes must be in 1..%d", ErrInvalid, MaxBoxesCap)
 	}
 	var hash []byte
 	if nu.Password != "" {
@@ -1196,16 +1196,16 @@ func (s *Service) checkLimits(id string, old, r record, set Settings) error {
 	oldBoxes, _ := s.boxLimits(old)
 	limits := set.MaxBoxes != nil || set.MaxBoxesCap != nil
 	switch {
-	case limits && (r.MaxBoxesCap < 0 || limit > maxBoxesCap):
-		return fmt.Errorf("%w: max boxes cap must be in 1..%d, or 0 for the default", ErrInvalid, maxBoxesCap)
+	case limits && (r.MaxBoxesCap < 0 || limit > MaxBoxesCap):
+		return fmt.Errorf("%w: max boxes cap must be in 1..%d, or 0 for the default", ErrInvalid, MaxBoxesCap)
 	case limits && (r.MaxBoxes < 0 || r.MaxBoxes > limit):
 		return fmt.Errorf("%w: max boxes must be in 1..%d, or 0 for the default", ErrInvalid, limit)
 	case boxes < oldBoxes && boxes < own:
 		return fmt.Errorf("%w: the user has %d boxes; delete boxes before lowering max boxes", ErrInvalid, own)
 	case (set.MaxRunning != nil || boxes < oldBoxes) && (r.MaxRunning < 0 || r.MaxRunning > boxes):
 		return fmt.Errorf("%w: the running limit must be in 1..%d (max boxes), or 0 for the default; lower it before max boxes", ErrInvalid, boxes)
-	case r.MaxAgentBoxes != nil && (*r.MaxAgentBoxes < 1 || *r.MaxAgentBoxes > maxBoxesCap):
-		return fmt.Errorf("%w: max agent boxes must be in 1..%d, or 0 for no cap", ErrInvalid, maxBoxesCap)
+	case r.MaxAgentBoxes != nil && (*r.MaxAgentBoxes < 1 || *r.MaxAgentBoxes > MaxBoxesCap):
+		return fmt.Errorf("%w: max agent boxes must be in 1..%d, or 0 for no cap", ErrInvalid, MaxBoxesCap)
 	}
 	return nil
 }
