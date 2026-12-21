@@ -108,8 +108,8 @@ type Caps struct {
 
 func (c Caps) check() error {
 	switch {
-	case c.MaxBoxes < 1 || c.MaxBoxes > users.MaxBoxesCap:
-		return fmt.Errorf("%w: max boxes must be in 1..%d", ErrInvalid, users.MaxBoxesCap)
+	case c.MaxBoxes < 1 || c.MaxBoxes > users.BoxCeiling:
+		return fmt.Errorf("%w: max boxes must be in 1..%d", ErrInvalid, users.BoxCeiling)
 	case c.MaxRunning < 1 || c.MaxRunning > c.MaxBoxes:
 		return fmt.Errorf("%w: max running must be in 1..max boxes", ErrInvalid)
 	case !slices.Contains(grantDays, c.Days):

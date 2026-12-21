@@ -377,8 +377,8 @@ func (c *Config) validate() error {
 	if c.Image == "" {
 		errs = append(errs, errors.New("image is required: it names the default sandboxd template"))
 	}
-	if c.MaxBoxes < 1 || c.MaxBoxes > users.MaxBoxesCap {
-		errs = append(errs, fmt.Errorf("max_boxes must be in 1..%d, got %d", users.MaxBoxesCap, c.MaxBoxes))
+	if c.MaxBoxes < 1 || c.MaxBoxes > users.BoxCeiling {
+		errs = append(errs, fmt.Errorf("max_boxes must be in 1..%d, got %d", users.BoxCeiling, c.MaxBoxes))
 	}
 	if c.MaxRunningBoxes < 1 {
 		errs = append(errs, fmt.Errorf("max_running_boxes must be at least 1, got %d", c.MaxRunningBoxes))

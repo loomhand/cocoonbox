@@ -91,8 +91,8 @@ func (st Settings) check() error {
 		return fmt.Errorf("%w: seats must be in 0..%d", ErrInvalid, maxSeats)
 	case st.DailyCapMicros < 0:
 		return fmt.Errorf("%w: the daily cap is at least 0", ErrInvalid)
-	case st.MaxAgentBoxes < 1 || st.MaxAgentBoxes > users.MaxBoxesCap:
-		return fmt.Errorf("%w: max agent boxes must be in 1..%d", ErrInvalid, users.MaxBoxesCap)
+	case st.MaxAgentBoxes < 1 || st.MaxAgentBoxes > users.BoxCeiling:
+		return fmt.Errorf("%w: max agent boxes must be in 1..%d", ErrInvalid, users.BoxCeiling)
 	case st.HourlyAccounts < 1 || st.HourlyAccounts > maxSeats:
 		return fmt.Errorf("%w: accounts per hour must be in 1..%d", ErrInvalid, maxSeats)
 	case len(st.AllowDomains) > maxAllowed || len(st.AllowEmails) > maxAllowed:

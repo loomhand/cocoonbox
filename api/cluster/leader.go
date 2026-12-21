@@ -61,7 +61,7 @@ func (s *Store) LockLong(ctx context.Context, name string) (func(), error) {
 	return lock(ctx, s.longLocks, Advisory{Name: name})
 }
 
-// LockLongAll takes locks in order on one connection of LockLong's pool until the returned func runs.
+// LockLongAll takes locks in order on one connection of LockLong's pool and holds them until the returned func runs.
 func (s *Store) LockLongAll(ctx context.Context, locks ...Advisory) (func(), error) {
 	return lock(ctx, s.longLocks, locks...)
 }
