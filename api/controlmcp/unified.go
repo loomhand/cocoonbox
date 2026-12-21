@@ -279,7 +279,7 @@ func (s *Server) listTools(ctx context.Context) (any, *mcpwire.Error) {
 	}
 	if s.reachesAccounts(ctx) {
 		g := grantOf(ctx)
-		accountTools, err := s.connectors.GrantedTools(ctx, g.User, true)
+		accountTools, err := s.connectors.GrantedTools(ctx, g.User)
 		if err != nil {
 			log.WithFunc("controlmcp.Server.listTools").Error(ctx, err, "list the connector tools of grant "+g.ID)
 		}
@@ -324,7 +324,7 @@ func (s *Server) connectorTool(ctx context.Context, name string) (bool, *mcpwire
 	if !s.reachesAccounts(ctx) || isControlTool(name) {
 		return false, nil
 	}
-	reaches, err := s.connectors.Reaches(ctx, grantOf(ctx).User, true, name)
+	reaches, err := s.connectors.Reaches(ctx, grantOf(ctx).User, name)
 	if err != nil {
 		log.WithFunc("controlmcp.Server.connectorTool").Error(ctx, err, "read the connector of "+name)
 		return false, &mcpwire.Error{Code: mcpwire.CodeInternal, Message: "reading the connector failed"}
@@ -339,7 +339,7 @@ func (s *Server) connectorTool(ctx context.Context, name string) (bool, *mcpwire
 // callConnector runs a tool of an account the caller's grant reaches through Connect; it wakes no box.
 func (s *Server) callConnector(ctx context.Context, call *callParams) (any, *mcpwire.Error) {
 	g := grantOf(ctx)
-	out, err := s.connectors.CallGranted(ctx, g.User, g.ClientName, s.reachesAccounts(ctx), call.Name, call.Arguments)
+	out, err := s.connectors.CallGranted(ctx, g.User, g.ClientName, call.Name, call.Arguments)
 	if rpcErr, ok := errors.AsType[*mcpwire.Error](err); ok {
 		return nil, rpcErr
 	}

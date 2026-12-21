@@ -495,7 +495,7 @@ func TestRootServesTheToolsOfTheAccountsAGrantReaches(t *testing.T) {
 	if got := names(grantToken); len(got) != controlTools+4 || !slices.Equal(got[controlTools:], []string{"shell", "gui_plan", "mock_list_items", "mock_create_item"}) {
 		t.Fatalf("a grant with an account lists %v, want the control and box tools, then the account's tools a control or box tool does not shadow", got)
 	}
-	if got := accounts.listed(); !slices.Equal(got, []string{"alice true"}) {
+	if got := accounts.listed(); !slices.Equal(got, []string{"alice"}) {
 		t.Errorf("listed the tools of %v", got)
 	}
 	if got := names(aliceToken); slices.Contains(got, "mock_list_items") {
@@ -518,7 +518,7 @@ func TestRootCallOfAnAccountToolGoesToConnectAndWakesNoBox(t *testing.T) {
 	if text := callText(t, decode(t, serveRoot(srv, http.MethodPost, grantToken, "s1", callAccount)).Result); text != "mock_list_items done" {
 		t.Fatalf("account call = %q", text)
 	}
-	if got := accounts.calledWith(); !slices.Equal(got, []string{`alice Agent true mock_list_items {"q":"x"}`}) {
+	if got := accounts.calledWith(); !slices.Equal(got, []string{`alice Agent mock_list_items {"q":"x"}`}) {
 		t.Errorf("Connect calls = %v", got)
 	}
 	if len(agents.recorded()) != 0 || slices.ContainsFunc(fake.recorded(), func(c fakeCall) bool { return c.method == "Ensure" }) {
@@ -528,6 +528,19 @@ func TestRootCallOfAnAccountToolGoesToConnectAndWakesNoBox(t *testing.T) {
 	serveRoot(srv, http.MethodPost, grantToken, "s1", callAccount)
 	if len(accounts.calledWith()) != 1 || !slices.ContainsFunc(fake.recorded(), func(c fakeCall) bool { return c.method == "Ensure" }) {
 		t.Errorf("a tool of an account the user no longer has went to Connect %v, not the box %v", accounts.calledWith(), fake.recorded())
+	}
+}
+
+func TestAGrantWithoutAccountsSendsNoCallToConnect(t *testing.T) {
+	srv, _, _, lists := newUnifiedServer(t)
+	lists.put(latestImage, users.ToolList{Image: latestImage, Tools: jsontext.Value(boxTools)})
+	accounts := newFakeConnectors()
+	srv.EnableConnectors(accounts)
+	srv.EnableGrants(fakeGrants{boxes: []string{boxes.BoxID("alice")}})
+
+	serveRoot(srv, http.MethodPost, grantToken, "s1", callAccount)
+	if got := accounts.calledWith(); len(got) != 0 {
+		t.Errorf("a grant without accounts called Connect %v", got)
 	}
 }
 
@@ -1103,26 +1116,26 @@ func newFakeConnectors() *fakeConnectors {
 	return &fakeConnectors{changed: make(chan struct{}), owned: map[string]bool{"mock": true}}
 }
 
-func (f *fakeConnectors) Reaches(_ context.Context, _ string, accounts bool, name string) (bool, error) {
+func (f *fakeConnectors) Reaches(_ context.Context, _, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	connector, _, _ := strings.Cut(name, "_")
-	return accounts && f.owned[connector], f.err
+	return f.owned[connector], f.err
 }
 
-func (f *fakeConnectors) GrantedTools(_ context.Context, user string, accounts bool) ([]map[string]jsontext.Value, error) {
+func (f *fakeConnectors) GrantedTools(_ context.Context, user string) ([]map[string]jsontext.Value, error) {
 	f.mu.Lock()
-	f.lists = append(f.lists, fmt.Sprintf("%s %t", user, accounts))
+	f.lists = append(f.lists, user)
 	f.mu.Unlock()
 	var tools []map[string]jsontext.Value
 	err := json.Unmarshal([]byte(accountTools), &tools)
 	return tools, err
 }
 
-func (f *fakeConnectors) CallGranted(_ context.Context, user, client string, accounts bool, name string, args jsontext.Value) (any, error) {
+func (f *fakeConnectors) CallGranted(_ context.Context, user, client, name string, args jsontext.Value) (any, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, fmt.Sprintf("%s %s %t %s %s", user, client, accounts, name, args))
+	f.calls = append(f.calls, fmt.Sprintf("%s %s %s %s", user, client, name, args))
 	return map[string]any{"content": []any{map[string]any{"type": "text", "text": name + " done"}}}, nil
 }
 

@@ -50,8 +50,8 @@ var (
 		return keyring.Key{ID: "k-" + user, Secret: []byte(strings.Repeat(user[len(user)-1:], keyring.KeySize))}, nil
 	})
 
-	modeB = caller{user: alice, door: DoorMCP, name: "mcp:test", accounts: true}
-	modeA = caller{user: alice, door: doorBox, name: "box:test", accounts: true}
+	modeB = caller{user: alice, door: DoorMCP, name: "mcp:test"}
+	modeA = caller{user: alice, door: doorBox, name: "box:test"}
 )
 
 func TestSignInCompletesOnlyWithItsNonceWhileItsSessionIsLive(t *testing.T) {
@@ -355,7 +355,7 @@ func TestModeBServesAskToolsAsDestructiveWithoutAGate(t *testing.T) {
 	}
 }
 
-func TestAnAgentGrantReachesEveryAccountOrNone(t *testing.T) {
+func TestAnAgentGrantReachesEveryAccount(t *testing.T) {
 	env := newEnv(t)
 	env.connect(t)
 	if _, err := env.svc.Start(t.Context(), StartRequest{User: alice, Connector: kindCustom, Name: "other", URL: env.vendor.KeyedURL(), Header: "X-Api-Key", Key: connecttest.Key}); err != nil {
@@ -368,29 +368,19 @@ func TestAnAgentGrantReachesEveryAccountOrNone(t *testing.T) {
 	}
 	env.exec(t, "UPDATE connect_grants SET status = $1 WHERE connector = 'other'", statusActive)
 
-	if got, _ := env.svc.Reaches(t.Context(), alice, false, listItems); got {
-		t.Error("Reaches without accounts = true")
-	}
-	if names := grantedToolNames(t, env.svc, false); len(names) != 0 {
-		t.Errorf("GrantedTools without accounts = %v", names)
-	}
-	if _, err := env.svc.CallGranted(t.Context(), alice, "Agent", false, listItems, nil); err == nil || !strings.Contains(err.Error(), "unknown tool") {
-		t.Errorf("a call without accounts = %v, want unknown tool", err)
-	}
-
-	if names := grantedToolNames(t, env.svc, true); len(names) != 4 || !slices.Contains(names, "other_list_items") || !slices.Contains(names, createItem) {
+	if names := grantedToolNames(t, env.svc); len(names) != 4 || !slices.Contains(names, "other_list_items") || !slices.Contains(names, createItem) {
 		t.Errorf("GrantedTools with accounts = %v, want both accounts' tools", names)
 	}
 	for name, want := range map[string]bool{listItems: true, "other_list_items": true, "mock": false, "Bad_x": false, "gone_list_items": false} {
-		if got, err := env.svc.Reaches(t.Context(), alice, true, name); got != want || err != nil {
+		if got, err := env.svc.Reaches(t.Context(), alice, name); got != want || err != nil {
 			t.Errorf("Reaches %s = %t, %v, want %t", name, got, err, want)
 		}
 	}
-	out, err := env.svc.CallGranted(t.Context(), alice, "Agent", true, createItem, jsontext.Value(`{"title":"x"}`))
+	out, err := env.svc.CallGranted(t.Context(), alice, "Agent", createItem, jsontext.Value(`{"title":"x"}`))
 	if result, _ := out.(map[string]jsontext.Value); err != nil || !strings.Contains(string(result["content"]), "create_item done") {
 		t.Fatalf("CallGranted = %v, %v", out, err)
 	}
-	out, err = env.svc.CallGranted(t.Context(), alice, "Agent", true, "other_list_items", nil)
+	out, err = env.svc.CallGranted(t.Context(), alice, "Agent", "other_list_items", nil)
 	if result, _ := out.(map[string]jsontext.Value); err != nil || !strings.Contains(string(result["content"]), "list_items done") {
 		t.Errorf("CallGranted other_list_items = %v, %v", out, err)
 	}
@@ -1574,9 +1564,9 @@ func TestGoogleTasksRefreshesOnA401AndReportsWhatGoogleRefused(t *testing.T) {
 	}
 }
 
-func grantedToolNames(t *testing.T, svc *Service, accounts bool) []string {
+func grantedToolNames(t *testing.T, svc *Service) []string {
 	t.Helper()
-	tools, err := svc.GrantedTools(t.Context(), alice, accounts)
+	tools, err := svc.GrantedTools(t.Context(), alice)
 	if err != nil {
 		t.Fatalf("GrantedTools: %v", err)
 	}
