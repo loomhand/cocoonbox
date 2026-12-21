@@ -369,7 +369,7 @@ func TestAnAgentGrantReachesEveryAccount(t *testing.T) {
 	env.exec(t, "UPDATE connect_grants SET status = $1 WHERE connector = 'other'", statusActive)
 
 	if names := grantedToolNames(t, env.svc); len(names) != 4 || !slices.Contains(names, "other_list_items") || !slices.Contains(names, createItem) {
-		t.Errorf("GrantedTools with accounts = %v, want both accounts' tools", names)
+		t.Errorf("GrantedTools = %v, want both accounts' tools", names)
 	}
 	for name, want := range map[string]bool{listItems: true, "other_list_items": true, "mock": false, "Bad_x": false, "gone_list_items": false} {
 		if got, err := env.svc.Reaches(t.Context(), alice, name); got != want || err != nil {
