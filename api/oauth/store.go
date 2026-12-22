@@ -168,7 +168,7 @@ func (s *store) redeem(ctx context.Context, codeSHA256, grantID string, tokens i
 	return stored, cmp.Or(err, refused)
 }
 
-// refresh spends the refresh token, issues tokens in its place and reports whether its grant reaches accounts; a refused one is a *refusal, and the one spent last, sent again, revokes its grant.
+// refresh spends the refresh token, issues tokens in its place and reports whether its grant reaches accounts; a refused one is a *refusal, and the one spent last, sent again, revokes its grant unless tokens are its unused successors within replayGrace.
 func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tokens issued) (bool, error) {
 	var (
 		replayed *refusal
@@ -191,6 +191,15 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 		case client != clientID:
 			return &refusal{reason: refusedClientMismatch, grant: grantID, user: user}
 		case spent:
+			var retried bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM oauth_tokens t JOIN oauth_tokens n ON n.grant_id = t.grant_id
+				WHERE t.sha256 = $1 AND t.spent_at > now() - make_interval(secs => $3) AND n.sha256 = $2 AND NOT n.spent AND n.expires_at > now())`,
+				refreshSHA256, tokens.refresh, replayGrace.Seconds()).Scan(&retried); err != nil {
+				return fmt.Errorf("read the successor of a spent refresh token: %w", err)
+			}
+			if retried {
+				return nil
+			}
 			replayed = &refusal{reason: refusedReplayed, grant: grantID, user: user}
 			if _, err = tx.Exec(ctx, "DELETE FROM oauth_grants WHERE id = $1", grantID); err != nil {
 				return err
@@ -202,7 +211,7 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 		if _, err := tx.Exec(ctx, "DELETE FROM oauth_tokens WHERE grant_id = $1 AND (spent OR (NOT refresh AND expires_at < now()))", grantID); err != nil {
 			return fmt.Errorf("prune tokens: %w", err)
 		}
-		if _, err := tx.Exec(ctx, "UPDATE oauth_tokens SET spent = true WHERE sha256 = $1", refreshSHA256); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE oauth_tokens SET spent = true, spent_at = now() WHERE sha256 = $1", refreshSHA256); err != nil {
 			return fmt.Errorf("spend refresh token: %w", err)
 		}
 		return insertTokens(ctx, tx, grantID, tokens, expiresAt)

@@ -2,6 +2,9 @@ package oauth
 
 import (
 	"cmp"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"net/http"
@@ -36,6 +39,9 @@ func (s *Service) ServeToken(w http.ResponseWriter, r *http.Request) {
 	}
 	clientID := cmp.Or(f.Get("client_id"), basicUser(r))
 	access, refresh := randomToken(AccessPrefix), randomToken(refreshPrefix)
+	if f.Get("grant_type") == refreshToken {
+		access, refresh = s.successors(f.Get(refreshToken))
+	}
 	tokens := issued{access: utils.HashHex(access), refresh: utils.HashHex(refresh)}
 	var (
 		err      error
@@ -135,6 +141,15 @@ func (s *Service) ServeRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Service) successors(refresh string) (access, next string) {
+	derive := func(prefix string) string {
+		h := hmac.New(sha256.New, s.key)
+		h.Write([]byte("successor " + prefix + " " + refresh))
+		return prefix + hex.EncodeToString(h.Sum(nil))
+	}
+	return derive(AccessPrefix), derive(refreshPrefix)
 }
 
 // serveDevice answers a first-party client's redeemed code with a new device token, which never expires and has no refresh token.

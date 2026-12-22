@@ -115,6 +115,14 @@ func TestAgentGetsAGrantThroughConsentAndActsOnlyOnItsOwnBoxes(t *testing.T) {
 		t.Errorf("IsGrant names %s a grant id, and not an access token's sha256 or another source's credential", grants[0].ID)
 	}
 	life := lifetime(e.users, e.alice, grants[0].ID)
+	conn, err := pgx.Connect(t.Context(), e.dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(t.Context(), "UPDATE oauth_tokens SET spent_at = spent_at - interval '1 minute' WHERE spent"); err != nil {
+		t.Fatalf("age the spent token: %v", err)
+	}
 	if code, body := e.tokenError(t, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}}); code != http.StatusBadRequest || !strings.Contains(body, "invalid_grant") || life.Err() == nil {
 		t.Fatalf("replayed refresh token: %d %s; the grant's calls' lifetime %v", code, body, life.Err())
 	}

@@ -2,11 +2,13 @@ package oauth
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +22,10 @@ import (
 	"github.com/loomhand/cocoonbox/api/utils"
 )
 
-const agentClient = "agent"
+const (
+	agentClient   = "agent"
+	ageSpentToken = "UPDATE oauth_tokens SET spent_at = spent_at - interval '1 minute' WHERE spent"
+)
 
 func TestEndingAGrantEndsItsCallsInAnotherApiWhenNoNotifyCanFollowTheWrite(t *testing.T) {
 	tests := []struct {
@@ -57,6 +62,9 @@ func TestEndingAGrantEndsItsCallsInAnotherApiWhenNoNotifyCanFollowTheWrite(t *te
 				form := url.Values{"grant_type": {refreshToken}, refreshToken: {g.refresh}, "client_id": {agentClient}}
 				if code := postForm(t, s.ServeToken, form); code != http.StatusOK {
 					t.Fatalf("the first refresh answered %d", code)
+				}
+				if _, err := s.store.pool.Exec(t.Context(), ageSpentToken); err != nil {
+					t.Fatalf("age the spent token: %v", err)
 				}
 				if code := postForm(t, s.ServeToken, form); code != http.StatusBadRequest {
 					t.Fatalf("the replayed refresh answered %d", code)
@@ -186,6 +194,107 @@ func TestARefusedRefreshNamesWhyAndWhoseGrant(t *testing.T) {
 	}
 }
 
+func TestARefreshSentAgainGetsItsPairOnlyWithinTheGraceAndWhileThePairIsUnused(t *testing.T) {
+	dsn := clustertest.EmptyDSN(t)
+	writer := openUsers(t, dsn)
+	s, err := Open(t.Context(), Options{DSN: dsn, Issuer: "https://cb.example", Resource: "https://cb.example/mcp", Accounts: writer})
+	if err != nil {
+		t.Fatalf("open oauth: %v", err)
+	}
+	t.Cleanup(s.Close)
+	tests := []struct {
+		name  string
+		spoil func(t *testing.T, next string)
+		kept  bool
+	}{
+		{"retry", func(*testing.T, string) {}, true},
+		{"past-grace", func(t *testing.T, _ string) {
+			if _, err := s.store.pool.Exec(t.Context(), ageSpentToken); err != nil {
+				t.Fatalf("age the spent token: %v", err)
+			}
+		}, false},
+		{"pair-used", func(t *testing.T, next string) {
+			if _, err := s.store.pool.Exec(t.Context(), "UPDATE oauth_tokens SET spent = true, spent_at = now() WHERE sha256 = $1", utils.HashHex(next)); err != nil {
+				t.Fatalf("spend the new refresh token: %v", err)
+			}
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			user, err := writer.Create(t.Context(), users.NewUser{Name: tt.name})
+			if err != nil {
+				t.Fatalf("create user: %v", err)
+			}
+			g := issueGrant(t, s, user.ID)
+			code, first := refreshForm(t, s, g.refresh)
+			if code != http.StatusOK || first.Refresh == g.refresh || first.Access == g.access {
+				t.Fatalf("the first refresh answered %d, %+v", code, first)
+			}
+			tt.spoil(t, first.Refresh)
+			code, again := refreshForm(t, s, g.refresh)
+			if tt.kept != (code == http.StatusOK) || tt.kept && again != first {
+				t.Errorf("the refresh sent again answered %d, same pair %t; want it answered %t", code, again == first, tt.kept)
+			}
+			if grants, err := s.store.grants(t.Context(), user.ID); err != nil || (len(grants) == 1) != tt.kept {
+				t.Errorf("grants after it = %d, %v; want the grant kept %t", len(grants), err, tt.kept)
+			}
+			if !tt.kept {
+				return
+			}
+			if code, next := refreshForm(t, s, first.Refresh); code != http.StatusOK || next == first {
+				t.Errorf("the pair answered twice did not rotate: %d", code)
+			}
+		})
+	}
+}
+
+func TestConcurrentRefreshesOfOneTokenGetTheSamePair(t *testing.T) {
+	dsn := clustertest.EmptyDSN(t)
+	writer := openUsers(t, dsn)
+	s, err := Open(t.Context(), Options{DSN: dsn, Issuer: "https://cb.example", Resource: "https://cb.example/mcp", Accounts: writer})
+	if err != nil {
+		t.Fatalf("open oauth: %v", err)
+	}
+	t.Cleanup(s.Close)
+	user, err := writer.Create(t.Context(), users.NewUser{Name: "alice"})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	g := issueGrant(t, s, user.ID)
+	hold, err := s.store.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := hold.Exec(t.Context(), "SELECT FROM oauth_grants WHERE id = $1 FOR UPDATE", g.id); err != nil {
+		t.Fatalf("lock the grant: %v", err)
+	}
+	var (
+		wg    sync.WaitGroup
+		codes [2]int
+		pairs [2]tokenPair
+	)
+	for i := range pairs {
+		wg.Go(func() { codes[i], pairs[i] = refreshForm(t, s, g.refresh) })
+	}
+	clustertest.WaitFor(t, "both refreshes wait for the grant", func() bool {
+		var waiting int
+		err := s.store.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").Scan(&waiting)
+		return err == nil && waiting == len(pairs)
+	})
+	if err := hold.Commit(t.Context()); err != nil {
+		t.Fatalf("release the grant: %v", err)
+	}
+	wg.Wait()
+	if codes != [2]int{http.StatusOK, http.StatusOK} || pairs[0] != pairs[1] {
+		t.Errorf("concurrent refreshes answered %v, same pair %t", codes, pairs[0] == pairs[1])
+	}
+}
+
+type tokenPair struct {
+	Access  string `json:"access_token"`
+	Refresh string `json:"refresh_token"`
+}
+
 type grantTokens struct {
 	id, access, refresh string
 }
@@ -220,6 +329,20 @@ func openUsers(t *testing.T, dsn string) *users.Service {
 	}
 	t.Cleanup(us.Close)
 	return us
+}
+
+func refreshForm(t *testing.T, s *Service, refresh string) (int, tokenPair) {
+	t.Helper()
+	form := url.Values{"grant_type": {refreshToken}, refreshToken: {refresh}, "client_id": {agentClient}}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, TokenPath, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	s.ServeToken(rec, req)
+	var pair tokenPair
+	if err := json.Unmarshal(rec.Body.Bytes(), &pair); err != nil {
+		t.Errorf("decode the token answer: %v", err)
+	}
+	return rec.Code, pair
 }
 
 func issueGrant(t *testing.T, s *Service, user string) grantTokens {
