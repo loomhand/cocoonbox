@@ -191,6 +191,8 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 			return fmt.Errorf("read refresh token: %w", err)
 		case client != clientID:
 			return &refusal{reason: refusedClientMismatch, grant: grantID, user: user}
+		case !time.Now().Before(expiresAt):
+			return &refusal{reason: refusedExpired, grant: grantID, user: user}
 		case retried:
 			return nil
 		case spent:
@@ -199,8 +201,6 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 				return err
 			}
 			return endedIn(ctx, tx, []string{grantID})
-		case !time.Now().Before(expiresAt):
-			return &refusal{reason: refusedExpired, grant: grantID, user: user}
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM oauth_tokens WHERE grant_id = $1 AND (spent OR (NOT refresh AND expires_at < now()))", grantID); err != nil {
 			return fmt.Errorf("prune tokens: %w", err)

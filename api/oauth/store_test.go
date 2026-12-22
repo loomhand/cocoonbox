@@ -161,6 +161,14 @@ func TestARefusedRefreshNamesWhyAndWhoseGrant(t *testing.T) {
 				t.Fatalf("expire the grant: %v", err)
 			}
 		}, refusedExpired},
+		{"expired-retry", agentClient, func(t *testing.T, g *grantTokens) {
+			if _, err := s.store.refresh(t.Context(), utils.HashHex(g.refresh), agentClient, newIssued()); err != nil {
+				t.Fatalf("the first refresh: %v", err)
+			}
+			if _, err := s.store.pool.Exec(t.Context(), "UPDATE oauth_grants SET expires_at = now() - interval '1 minute' WHERE id = $1", g.id); err != nil {
+				t.Fatalf("expire the grant: %v", err)
+			}
+		}, refusedExpired},
 		{"replayed", agentClient, func(t *testing.T, g *grantTokens) {
 			if _, err := s.store.refresh(t.Context(), utils.HashHex(g.refresh), agentClient, newIssued()); err != nil {
 				t.Fatalf("the first refresh: %v", err)
@@ -171,7 +179,7 @@ func TestARefusedRefreshNamesWhyAndWhoseGrant(t *testing.T) {
 		}, refusedReplayed},
 	}
 	for _, tt := range tests {
-		t.Run(tt.want, func(t *testing.T) {
+		t.Run(tt.user, func(t *testing.T) {
 			user, err := writer.Create(t.Context(), users.NewUser{Name: tt.user})
 			if err != nil {
 				t.Fatalf("create %s: %v", tt.user, err)
@@ -204,6 +212,11 @@ func TestTheRefreshTokenSpentLastGetsItsPairAgainOnlyWithinTheGrace(t *testing.T
 				t.Fatalf("age the spent token: %v", err)
 			}
 		}, false, false},
+		{"no-spent-time", func(t *testing.T, _ string) {
+			if _, err := s.store.pool.Exec(t.Context(), "UPDATE oauth_tokens SET spent_at = NULL WHERE spent"); err != nil {
+				t.Fatalf("clear the spent time: %v", err)
+			}
+		}, false, false},
 		{"older", func(t *testing.T, next string) {
 			if code, _ := refreshForm(t, s, next); code != http.StatusOK {
 				t.Fatalf("the second refresh answered %d", code)
@@ -223,8 +236,12 @@ func TestTheRefreshTokenSpentLastGetsItsPairAgainOnlyWithinTheGrace(t *testing.T
 			}
 			tt.between(t, first.Refresh)
 			code, again := refreshForm(t, s, g.refresh)
-			if tt.answered != (code == http.StatusOK) || tt.answered && again != first {
-				t.Errorf("the refresh sent again answered %d, same pair %t; want it answered %t", code, again == first, tt.answered)
+			want := http.StatusBadRequest
+			if tt.answered {
+				want = http.StatusOK
+			}
+			if code != want || tt.answered && again != first {
+				t.Errorf("the refresh sent again answered %d, same pair %t; want %d", code, again == first, want)
 			}
 			if grants, err := s.store.grants(t.Context(), user.ID); err != nil || (len(grants) == 1) != tt.kept {
 				t.Errorf("grants after it = %d, %v; want the grant kept %t", len(grants), err, tt.kept)
