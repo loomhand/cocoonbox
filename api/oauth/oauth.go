@@ -67,6 +67,7 @@ const (
 	accessTTL              = time.Hour
 	codeTTL                = time.Minute
 	usedEvery              = time.Minute
+	replayGrace            = 30 * time.Second
 	maxDeviceName          = 64
 )
 
