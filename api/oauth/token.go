@@ -40,7 +40,7 @@ func (s *Service) ServeToken(w http.ResponseWriter, r *http.Request) {
 	if f.Get("grant_type") == refreshToken {
 		access, refresh = s.successors(f.Get(refreshToken))
 	}
-	tokens := issued{access: utils.HashHex(access), refresh: utils.HashHex(refresh)}
+	tokens := &issued{access: utils.HashHex(access), refresh: utils.HashHex(refresh)}
 	var (
 		err      error
 		accounts bool
@@ -81,7 +81,7 @@ func (s *Service) ServeToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": access,
 		"token_type":   "Bearer",
-		"expires_in":   int(accessTTL.Seconds()),
+		"expires_in":   int(time.Until(tokens.accessExpires).Seconds()),
 		refreshToken:   refresh,
 		scopeParam:     grantedScope(accounts),
 	})
