@@ -174,13 +174,13 @@ func (s *Service) document(ctx context.Context, id string) (client, error) {
 func (s *Service) register(name string, redirects []string) string {
 	payload, _ := json.Marshal(registration{Name: name, Redirects: redirects})
 	encoded := base64.RawURLEncoding.EncodeToString(payload)
-	return dcrPrefix + encoded + "." + base64.RawURLEncoding.EncodeToString(s.mac(encoded))
+	return dcrPrefix + encoded + "." + base64.RawURLEncoding.EncodeToString(s.mac(encoded)[:macBytes])
 }
 
 func (s *Service) registered(id string) (client, error) {
 	encoded, sig, ok := strings.Cut(strings.TrimPrefix(id, dcrPrefix), ".")
 	mac, err := base64.RawURLEncoding.DecodeString(sig)
-	if !ok || err != nil || !hmac.Equal(mac, s.mac(encoded)) {
+	if !ok || err != nil || !hmac.Equal(mac, s.mac(encoded)[:macBytes]) {
 		return client{}, errUnknownClient
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(encoded)
@@ -194,10 +194,10 @@ func (s *Service) registered(id string) (client, error) {
 	return client{id: id, name: reg.Name, answersTo: onlyAnswersTo(reg.Redirects), redirects: reg.Redirects}, nil
 }
 
-func (s *Service) mac(encoded string) []byte {
+func (s *Service) mac(text string) []byte {
 	h := hmac.New(sha256.New, s.key)
-	h.Write([]byte(encoded))
-	return h.Sum(nil)[:macBytes]
+	h.Write([]byte(text))
+	return h.Sum(nil)
 }
 
 func sameRedirect(registered, uri string) bool {

@@ -91,7 +91,7 @@ func openStore(ctx context.Context, dsn string) (*store, error) {
 
 func (s *store) close() { s.pool.Close() }
 
-// key returns the secret that signs registered client ids, made once for every replica.
+// key returns the secret that signs registered client ids and derives refreshed tokens, made once for every replica.
 func (s *store) key(ctx context.Context) ([]byte, error) {
 	secret := make([]byte, secretBytes)
 	_, _ = rand.Read(secret)
@@ -168,7 +168,7 @@ func (s *store) redeem(ctx context.Context, codeSHA256, grantID string, tokens i
 	return stored, cmp.Or(err, refused)
 }
 
-// refresh spends the refresh token, issues tokens in its place and reports whether its grant reaches accounts; a refused one is a *refusal, and the one spent last, sent again, revokes its grant unless tokens are its unused successors within replayGrace.
+// refresh spends the refresh token, issues tokens in its place and reports whether its grant reaches accounts; a refused one is a *refusal, and the one spent last, sent again, revokes its grant once replayGrace has passed.
 func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tokens issued) (bool, error) {
 	var (
 		replayed *refusal
@@ -177,12 +177,13 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var (
 			grantID, client, user string
-			spent                 bool
+			spent, retried        bool
 			expiresAt             time.Time
 		)
-		err := tx.QueryRow(ctx, `SELECT g.id, g.client_id, g.user_id, t.spent, g.expires_at, g.all_accounts
-			FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE t.sha256 = $1 AND t.refresh FOR UPDATE OF g, t`, refreshSHA256).Scan(
-			&grantID, &client, &user, &spent, &expiresAt, &accounts)
+		err := tx.QueryRow(ctx, `SELECT g.id, g.client_id, g.user_id, t.spent, g.expires_at, g.all_accounts,
+			COALESCE(t.spent_at > now() - make_interval(secs => $2), false)
+			FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE t.sha256 = $1 AND t.refresh FOR UPDATE OF g, t`,
+			refreshSHA256, replayGrace.Seconds()).Scan(&grantID, &client, &user, &spent, &expiresAt, &accounts, &retried)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return &refusal{reason: refusedNotFound}
@@ -190,16 +191,9 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 			return fmt.Errorf("read refresh token: %w", err)
 		case client != clientID:
 			return &refusal{reason: refusedClientMismatch, grant: grantID, user: user}
+		case retried:
+			return nil
 		case spent:
-			var retried bool
-			if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM oauth_tokens t JOIN oauth_tokens n ON n.grant_id = t.grant_id
-				WHERE t.sha256 = $1 AND t.spent_at > now() - make_interval(secs => $3) AND n.sha256 = $2 AND NOT n.spent AND n.expires_at > now())`,
-				refreshSHA256, tokens.refresh, replayGrace.Seconds()).Scan(&retried); err != nil {
-				return fmt.Errorf("read the successor of a spent refresh token: %w", err)
-			}
-			if retried {
-				return nil
-			}
 			replayed = &refusal{reason: refusedReplayed, grant: grantID, user: user}
 			if _, err = tx.Exec(ctx, "DELETE FROM oauth_grants WHERE id = $1", grantID); err != nil {
 				return err

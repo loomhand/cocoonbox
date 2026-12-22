@@ -51,7 +51,7 @@ func TestEndingAGrantEndsItsCallsInAnotherApiWhenNoNotifyCanFollowTheWrite(t *te
 		{
 			name: "revoke by token",
 			end: func(t *testing.T, s *Service, _ string, g grantTokens) {
-				if code := postForm(t, s.ServeRevoke, url.Values{"token": {g.access}, "client_id": {agentClient}}); code != http.StatusOK {
+				if code := postForm(t, s.ServeRevoke, url.Values{"token": {g.access}, "client_id": {agentClient}}).Code; code != http.StatusOK {
 					t.Fatalf("revoke endpoint answered %d", code)
 				}
 			},
@@ -59,14 +59,13 @@ func TestEndingAGrantEndsItsCallsInAnotherApiWhenNoNotifyCanFollowTheWrite(t *te
 		{
 			name: "refresh replay",
 			end: func(t *testing.T, s *Service, _ string, g grantTokens) {
-				form := url.Values{"grant_type": {refreshToken}, refreshToken: {g.refresh}, "client_id": {agentClient}}
-				if code := postForm(t, s.ServeToken, form); code != http.StatusOK {
+				if code, _ := refreshForm(t, s, g.refresh); code != http.StatusOK {
 					t.Fatalf("the first refresh answered %d", code)
 				}
 				if _, err := s.store.pool.Exec(t.Context(), ageSpentToken); err != nil {
 					t.Fatalf("age the spent token: %v", err)
 				}
-				if code := postForm(t, s.ServeToken, form); code != http.StatusBadRequest {
+				if code, _ := refreshForm(t, s, g.refresh); code != http.StatusBadRequest {
 					t.Fatalf("the replayed refresh answered %d", code)
 				}
 			},
@@ -148,13 +147,7 @@ func TestARevokeByTokenThatRollsBackNamesNoGrant(t *testing.T) {
 }
 
 func TestARefusedRefreshNamesWhyAndWhoseGrant(t *testing.T) {
-	dsn := clustertest.EmptyDSN(t)
-	writer := openUsers(t, dsn)
-	s, err := Open(t.Context(), Options{DSN: dsn, Issuer: "https://cb.example", Resource: "https://cb.example/mcp", Accounts: writer})
-	if err != nil {
-		t.Fatalf("open oauth: %v", err)
-	}
-	t.Cleanup(s.Close)
+	writer, s := openService(t)
 	tests := []struct {
 		user   string
 		client string
@@ -171,6 +164,9 @@ func TestARefusedRefreshNamesWhyAndWhoseGrant(t *testing.T) {
 		{"replayed", agentClient, func(t *testing.T, g *grantTokens) {
 			if _, err := s.store.refresh(t.Context(), utils.HashHex(g.refresh), agentClient, newIssued()); err != nil {
 				t.Fatalf("the first refresh: %v", err)
+			}
+			if _, err := s.store.pool.Exec(t.Context(), ageSpentToken); err != nil {
+				t.Fatalf("age the spent token: %v", err)
 			}
 		}, refusedReplayed},
 	}
@@ -194,30 +190,25 @@ func TestARefusedRefreshNamesWhyAndWhoseGrant(t *testing.T) {
 	}
 }
 
-func TestARefreshSentAgainGetsItsPairOnlyWithinTheGraceAndWhileThePairIsUnused(t *testing.T) {
-	dsn := clustertest.EmptyDSN(t)
-	writer := openUsers(t, dsn)
-	s, err := Open(t.Context(), Options{DSN: dsn, Issuer: "https://cb.example", Resource: "https://cb.example/mcp", Accounts: writer})
-	if err != nil {
-		t.Fatalf("open oauth: %v", err)
-	}
-	t.Cleanup(s.Close)
+func TestTheRefreshTokenSpentLastGetsItsPairAgainOnlyWithinTheGrace(t *testing.T) {
+	writer, s := openService(t)
 	tests := []struct {
-		name  string
-		spoil func(t *testing.T, next string)
-		kept  bool
+		name     string
+		between  func(t *testing.T, next string)
+		answered bool
+		kept     bool
 	}{
-		{"retry", func(*testing.T, string) {}, true},
+		{"retry", func(*testing.T, string) {}, true, true},
 		{"past-grace", func(t *testing.T, _ string) {
 			if _, err := s.store.pool.Exec(t.Context(), ageSpentToken); err != nil {
 				t.Fatalf("age the spent token: %v", err)
 			}
-		}, false},
-		{"pair-used", func(t *testing.T, next string) {
-			if _, err := s.store.pool.Exec(t.Context(), "UPDATE oauth_tokens SET spent = true, spent_at = now() WHERE sha256 = $1", utils.HashHex(next)); err != nil {
-				t.Fatalf("spend the new refresh token: %v", err)
+		}, false, false},
+		{"older", func(t *testing.T, next string) {
+			if code, _ := refreshForm(t, s, next); code != http.StatusOK {
+				t.Fatalf("the second refresh answered %d", code)
 			}
-		}, false},
+		}, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,15 +221,15 @@ func TestARefreshSentAgainGetsItsPairOnlyWithinTheGraceAndWhileThePairIsUnused(t
 			if code != http.StatusOK || first.Refresh == g.refresh || first.Access == g.access {
 				t.Fatalf("the first refresh answered %d, %+v", code, first)
 			}
-			tt.spoil(t, first.Refresh)
+			tt.between(t, first.Refresh)
 			code, again := refreshForm(t, s, g.refresh)
-			if tt.kept != (code == http.StatusOK) || tt.kept && again != first {
-				t.Errorf("the refresh sent again answered %d, same pair %t; want it answered %t", code, again == first, tt.kept)
+			if tt.answered != (code == http.StatusOK) || tt.answered && again != first {
+				t.Errorf("the refresh sent again answered %d, same pair %t; want it answered %t", code, again == first, tt.answered)
 			}
 			if grants, err := s.store.grants(t.Context(), user.ID); err != nil || (len(grants) == 1) != tt.kept {
 				t.Errorf("grants after it = %d, %v; want the grant kept %t", len(grants), err, tt.kept)
 			}
-			if !tt.kept {
+			if !tt.answered {
 				return
 			}
 			if code, next := refreshForm(t, s, first.Refresh); code != http.StatusOK || next == first {
@@ -249,13 +240,7 @@ func TestARefreshSentAgainGetsItsPairOnlyWithinTheGraceAndWhileThePairIsUnused(t
 }
 
 func TestConcurrentRefreshesOfOneTokenGetTheSamePair(t *testing.T) {
-	dsn := clustertest.EmptyDSN(t)
-	writer := openUsers(t, dsn)
-	s, err := Open(t.Context(), Options{DSN: dsn, Issuer: "https://cb.example", Resource: "https://cb.example/mcp", Accounts: writer})
-	if err != nil {
-		t.Fatalf("open oauth: %v", err)
-	}
-	t.Cleanup(s.Close)
+	writer, s := openService(t)
 	user, err := writer.Create(t.Context(), users.NewUser{Name: "alice"})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -265,6 +250,7 @@ func TestConcurrentRefreshesOfOneTokenGetTheSamePair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
+	defer func() { _ = hold.Rollback(context.WithoutCancel(t.Context())) }()
 	if _, err := hold.Exec(t.Context(), "SELECT FROM oauth_grants WHERE id = $1 FOR UPDATE", g.id); err != nil {
 		t.Fatalf("lock the grant: %v", err)
 	}
@@ -318,6 +304,18 @@ func (notifyFails) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 
 func (notifyFails) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func openService(t *testing.T) (*users.Service, *Service) {
+	t.Helper()
+	dsn := clustertest.EmptyDSN(t)
+	writer := openUsers(t, dsn)
+	s, err := Open(t.Context(), Options{DSN: dsn, Issuer: "https://cb.example", Resource: "https://cb.example/mcp", Accounts: writer})
+	if err != nil {
+		t.Fatalf("open oauth: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return writer, s
+}
+
 func openUsers(t *testing.T, dsn string) *users.Service {
 	t.Helper()
 	us, err := users.Open(t.Context(), users.Options{
@@ -334,10 +332,7 @@ func openUsers(t *testing.T, dsn string) *users.Service {
 func refreshForm(t *testing.T, s *Service, refresh string) (int, tokenPair) {
 	t.Helper()
 	form := url.Values{"grant_type": {refreshToken}, refreshToken: {refresh}, "client_id": {agentClient}}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, TokenPath, strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	s.ServeToken(rec, req)
+	rec := postForm(t, s.ServeToken, form)
 	var pair tokenPair
 	if err := json.Unmarshal(rec.Body.Bytes(), &pair); err != nil {
 		t.Errorf("decode the token answer: %v", err)
@@ -365,11 +360,11 @@ func newIssued() issued {
 	return issued{access: utils.HashHex(randomToken(AccessPrefix)), refresh: utils.HashHex(randomToken(refreshPrefix))}
 }
 
-func postForm(t *testing.T, serve http.HandlerFunc, form url.Values) int {
+func postForm(t *testing.T, serve http.HandlerFunc, form url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	serve(rec, req)
-	return rec.Code
+	return rec
 }

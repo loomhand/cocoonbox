@@ -2,8 +2,6 @@ package oauth
 
 import (
 	"cmp"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -145,9 +143,7 @@ func (s *Service) ServeRevoke(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) successors(refresh string) (access, next string) {
 	derive := func(prefix string) string {
-		h := hmac.New(sha256.New, s.key)
-		h.Write([]byte("successor " + prefix + " " + refresh))
-		return prefix + hex.EncodeToString(h.Sum(nil))
+		return prefix + hex.EncodeToString(s.mac("successor "+prefix+" "+refresh))
 	}
 	return derive(AccessPrefix), derive(refreshPrefix)
 }
