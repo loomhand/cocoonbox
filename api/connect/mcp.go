@@ -132,7 +132,7 @@ func (d *Door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	c := caller{user: user, door: d.door, name: d.door + ":" + cmp.Or(machine, d.client(r.Header.Get(mcpwire.SessionHeader))), accounts: true}
+	c := caller{user: user, door: d.door, name: d.door + ":" + cmp.Or(machine, d.client(r.Header.Get(mcpwire.SessionHeader)))}
 	var (
 		call struct {
 			Name      string         `json:"name"`
@@ -297,20 +297,20 @@ func (s *Service) Accounts(ctx context.Context, user string) ([]Account, error) 
 	return out, nil
 }
 
-// GrantedTools lists the tools of user's connectors when accounts is set, as the mode B door serves them.
-func (s *Service) GrantedTools(ctx context.Context, user string, accounts bool) ([]map[string]jsontext.Value, error) {
-	return s.doorTools(ctx, caller{user: user, door: DoorMCP, accounts: accounts})
+// GrantedTools lists the tools of user's connectors, as the mode B door serves them.
+func (s *Service) GrantedTools(ctx context.Context, user string) ([]map[string]jsontext.Value, error) {
+	return s.doorTools(ctx, caller{user: user, door: DoorMCP})
 }
 
-// CallGranted calls the tool name for the agent client of user when accounts is set, as the mode B door does.
-func (s *Service) CallGranted(ctx context.Context, user, client string, accounts bool, name string, args jsontext.Value) (any, error) {
-	return s.doorCall(ctx, caller{user: user, door: DoorMCP, name: DoorMCP + ":" + shorten(client, maxClientName), accounts: accounts}, name, args, "")
+// CallGranted calls the tool name for the agent client of user, as the mode B door does.
+func (s *Service) CallGranted(ctx context.Context, user, client, name string, args jsontext.Value) (any, error) {
+	return s.doorCall(ctx, caller{user: user, door: DoorMCP, name: DoorMCP + ":" + shorten(client, maxClientName)}, name, args, "")
 }
 
-// Reaches reports whether name is a tool name of a connector of user when accounts is set.
-func (s *Service) Reaches(ctx context.Context, user string, accounts bool, name string) (bool, error) {
+// Reaches reports whether name is a tool name of a connector of user.
+func (s *Service) Reaches(ctx context.Context, user, name string) (bool, error) {
 	connector, _, ok := strings.Cut(name, "_")
-	if !ok || !accounts || !connectorPattern.MatchString(connector) {
+	if !ok || !connectorPattern.MatchString(connector) {
 		return false, nil
 	}
 	_, err := s.store.grant(ctx, user, connector)

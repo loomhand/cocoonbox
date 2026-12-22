@@ -311,9 +311,13 @@ func TestDeleteReleasesTheBoxesBeforeTheUser(t *testing.T) {
 	if code := env.do(t, http.MethodGet, "api/me", qa1, "").Code; code != http.StatusUnauthorized {
 		t.Errorf("deleted user's session = %d, want 401", code)
 	}
+	env.boxes.released = ""
 	self, _ := env.users.ByName("root")
 	if code := env.do(t, http.MethodDelete, "api/users/"+self.ID, root, "{}").Code; code != http.StatusBadRequest {
 		t.Errorf("deleting yourself = %d, want 400", code)
+	}
+	if env.boxes.released != "" {
+		t.Errorf("a refused delete released %q", env.boxes.released)
 	}
 }
 
@@ -326,6 +330,9 @@ func TestADeleteRetriedAfterTheRowWentStillDeletesTheState(t *testing.T) {
 	}
 	if env.boxes.stateGone != gone {
 		t.Errorf("state deleted for %q, want %q, whose row a failed sweep outlived", env.boxes.stateGone, gone)
+	}
+	if env.boxes.released != "" {
+		t.Errorf("released %q for a user without a row", env.boxes.released)
 	}
 	other, err := users.Open(t.Context(), users.Options{DSN: env.dsn, MasterKeyFile: userstest.MasterKeyFile(t), GW: env.gw, Tenants: env.tenants, FirstBoxID: boxes.BoxID, EnsureLimit: 4, PasswordCost: bcrypt.MinCost})
 	if err != nil {
@@ -346,12 +353,12 @@ func TestADeleteRetriedAfterTheRowWentStillDeletesTheState(t *testing.T) {
 	if env.boxes.released != fresh.ID || env.boxes.stateGone != fresh.ID {
 		t.Errorf("released %q and swept %q, want the live account %q released before its state goes", env.boxes.released, env.boxes.stateGone, fresh.ID)
 	}
-	env.boxes.stateGone = ""
+	env.boxes.released, env.boxes.stateGone = "", ""
 	if code := env.do(t, http.MethodDelete, "api/users/"+url.PathEscape("u-x/boxes"), root, "{}").Code; code != http.StatusNotFound {
 		t.Errorf("delete of a slash id = %d, want 404", code)
 	}
-	if env.boxes.stateGone != "" {
-		t.Errorf("state deleted for %q; a slash id names part of another user's state", env.boxes.stateGone)
+	if env.boxes.stateGone != "" || env.boxes.released != "" {
+		t.Errorf("state deleted for %q and released %q; a slash id names part of another user's state", env.boxes.stateGone, env.boxes.released)
 	}
 }
 

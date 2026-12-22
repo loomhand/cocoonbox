@@ -75,9 +75,9 @@ type AgentSessionStore interface {
 
 // Connectors serves the tools of the connected accounts a grant reaches, as Connect's mode B door does, and tells when the user's tools change.
 type Connectors interface {
-	Reaches(ctx context.Context, user string, accounts bool, name string) (bool, error)
-	GrantedTools(ctx context.Context, user string, accounts bool) ([]map[string]jsontext.Value, error)
-	CallGranted(ctx context.Context, user, client string, accounts bool, name string, args jsontext.Value) (any, error)
+	Reaches(ctx context.Context, user, name string) (bool, error)
+	GrantedTools(ctx context.Context, user string) ([]map[string]jsontext.Value, error)
+	CallGranted(ctx context.Context, user, client, name string, args jsontext.Value) (any, error)
 	ServeChanges(w http.ResponseWriter, r *http.Request, user string)
 }
 

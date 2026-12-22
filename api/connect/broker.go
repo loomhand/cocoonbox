@@ -53,12 +53,10 @@ func (t tool) effective(choice string) string {
 	}
 }
 
-// caller is who calls a door and whether it reaches the user's accounts; the zero caller reaches none.
 type caller struct {
-	user     string
-	door     string
-	name     string
-	accounts bool
+	user string
+	door string
+	name string
 }
 
 type callResult struct {
@@ -78,9 +76,6 @@ type toolCall struct {
 }
 
 func (s *Service) doorTools(ctx context.Context, c caller) ([]map[string]jsontext.Value, error) {
-	if !c.accounts {
-		return nil, nil
-	}
 	grants, err := s.store.grants(ctx, c.user)
 	if err != nil {
 		return nil, err
@@ -113,7 +108,7 @@ func (s *Service) doorTools(ctx context.Context, c caller) ([]map[string]jsontex
 // doorCall returns the upstream result without its _meta, so an upstream cannot forge an approval request.
 func (s *Service) doorCall(ctx context.Context, c caller, name string, args jsontext.Value, approvalID string) (any, error) {
 	connector, toolName, ok := strings.Cut(name, "_")
-	if !ok || !c.accounts || !connectorPattern.MatchString(connector) {
+	if !ok || !connectorPattern.MatchString(connector) {
 		return nil, &mcpwire.Error{Code: mcpwire.CodeInvalidParams, Message: "unknown tool: " + name}
 	}
 	if len(args) == 0 || string(args) == "null" {

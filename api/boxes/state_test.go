@@ -1317,6 +1317,20 @@ func TestNoMoreThanSaveFanoutSavesOfAProcessPlanAndUploadAtOnce(t *testing.T) {
 	}
 }
 
+func TestASaveOfAnAccountThatIsGoneWritesNoState(t *testing.T) {
+	env := newStateEnv(t)
+	reg := env.svc.registry.(*fakeRegistry)
+	reg.mu.Lock()
+	reg.gone = map[string]bool{alice: true}
+	reg.mu.Unlock()
+	if err := env.trySave(); err == nil {
+		t.Fatal("a save of an account that is gone succeeded")
+	}
+	if objects, _ := env.store.List(t.Context(), ""); len(objects) != 0 {
+		t.Errorf("the save of a gone account wrote %v", objects)
+	}
+}
+
 type stateEnv struct {
 	ctx   context.Context
 	svc   *Service

@@ -26,6 +26,7 @@ const (
 // Work runs until its context ends.
 type Work func(ctx context.Context)
 
+// Advisory names one advisory lock and whether it is taken shared.
 type Advisory struct {
 	Name   string
 	Shared bool
@@ -55,15 +56,17 @@ func (s *Store) Lock(ctx context.Context, name string) (func(), error) {
 	return lock(ctx, s.locks, Advisory{Name: name})
 }
 
-// LockLong is Lock for holds that last a save, LockLongAll for one or more, exclusive or shared, taken in order on one of its connections, and LockProvision for a machine's provisioning, each on connections no other lock uses.
+// LockLong is Lock on connections kept for holds that last a save.
 func (s *Store) LockLong(ctx context.Context, name string) (func(), error) {
 	return lock(ctx, s.longLocks, Advisory{Name: name})
 }
 
+// LockLongAll takes locks in order on one connection of LockLong's pool and holds them until the returned func runs.
 func (s *Store) LockLongAll(ctx context.Context, locks ...Advisory) (func(), error) {
 	return lock(ctx, s.longLocks, locks...)
 }
 
+// LockProvision is Lock on connections kept for a machine's provisioning.
 func (s *Store) LockProvision(ctx context.Context, name string) (func(), error) {
 	return lock(ctx, s.provisionLocks, Advisory{Name: name})
 }
