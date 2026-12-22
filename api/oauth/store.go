@@ -58,8 +58,9 @@ type querier interface {
 
 // issued holds the sha256 of a new access token and of its refresh token.
 type issued struct {
-	access  string
-	refresh string
+	access        string
+	refresh       string
+	accessExpires time.Time
 }
 
 type refusal struct {
@@ -122,7 +123,7 @@ func (s *store) addCode(ctx context.Context, c code) error {
 }
 
 // redeem spends the code even when check refuses it and issues tokens on the client's live grant of the user, renewed, or a new one; a first-party code gets no grant.
-func (s *store) redeem(ctx context.Context, codeSHA256, grantID string, tokens issued, check func(code) error) (code, error) {
+func (s *store) redeem(ctx context.Context, codeSHA256, grantID string, tokens *issued, check func(code) error) (code, error) {
 	stored := code{codeSHA256: codeSHA256}
 	var refused error
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -169,7 +170,7 @@ func (s *store) redeem(ctx context.Context, codeSHA256, grantID string, tokens i
 }
 
 // refresh spends the refresh token, issues tokens in its place and reports whether its grant reaches accounts; a refused one is a *refusal, and the one spent last, sent again, revokes its grant once replayGrace has passed.
-func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tokens issued) (bool, error) {
+func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tokens *issued) (bool, error) {
 	var (
 		replayed *refusal
 		accounts bool
@@ -194,7 +195,7 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 		case !time.Now().Before(expiresAt):
 			return &refusal{reason: refusedExpired, grant: grantID, user: user}
 		case retried:
-			return nil
+			return tx.QueryRow(ctx, "SELECT LEAST(expires_at, $2) FROM oauth_tokens WHERE sha256 = $1", tokens.access, expiresAt).Scan(&tokens.accessExpires)
 		case spent:
 			replayed = &refusal{reason: refusedReplayed, grant: grantID, user: user}
 			if _, err = tx.Exec(ctx, "DELETE FROM oauth_grants WHERE id = $1", grantID); err != nil {
@@ -386,13 +387,13 @@ func endedIn(ctx context.Context, tx pgx.Tx, ids []string) error {
 	return nil
 }
 
-func insertTokens(ctx context.Context, tx pgx.Tx, grantID string, tokens issued, grantExpires time.Time) error {
-	accessExpires := time.Now().Add(accessTTL)
-	if grantExpires.Before(accessExpires) {
-		accessExpires = grantExpires
+func insertTokens(ctx context.Context, tx pgx.Tx, grantID string, tokens *issued, grantExpires time.Time) error {
+	tokens.accessExpires = time.Now().Add(accessTTL)
+	if grantExpires.Before(tokens.accessExpires) {
+		tokens.accessExpires = grantExpires
 	}
 	_, err := tx.Exec(ctx, "INSERT INTO oauth_tokens (sha256, grant_id, refresh, expires_at) VALUES ($1, $2, false, $3), ($4, $2, true, $5)",
-		tokens.access, grantID, accessExpires, tokens.refresh, grantExpires)
+		tokens.access, grantID, tokens.accessExpires, tokens.refresh, grantExpires)
 	if err != nil {
 		return fmt.Errorf("add tokens: %w", err)
 	}

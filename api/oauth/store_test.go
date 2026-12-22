@@ -256,6 +256,31 @@ func TestTheRefreshTokenSpentLastGetsItsPairAgainOnlyWithinTheGrace(t *testing.T
 	}
 }
 
+func TestRefreshRetryReportsTheTimeLeftOnTheAccessToken(t *testing.T) {
+	writer, s := openService(t)
+	user, err := writer.Create(t.Context(), users.NewUser{Name: "alice"})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	g := issueGrant(t, s, user.ID)
+	status, first := refreshForm(t, s, g.refresh)
+	if status != http.StatusOK {
+		t.Fatalf("the first refresh answered %d", status)
+	}
+	const remaining = accessTTL - 20*time.Second
+	deadline := time.Now().Add(remaining)
+	if _, err := s.store.pool.Exec(t.Context(), "UPDATE oauth_tokens SET expires_at = $2 WHERE sha256 = $1", utils.HashHex(first.Access), deadline); err != nil {
+		t.Fatalf("age the access token: %v", err)
+	}
+	rec := postForm(t, s.ServeToken, url.Values{"grant_type": {refreshToken}, refreshToken: {g.refresh}, "client_id": {agentClient}})
+	var reply struct {
+		ExpiresIn int `json:"expires_in"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK || reply.ExpiresIn < int(time.Until(deadline).Seconds()) || reply.ExpiresIn > int(remaining.Seconds()) {
+		t.Errorf("retry answered %d, expires_in = %d, %v; want about %v", rec.Code, reply.ExpiresIn, err, remaining)
+	}
+}
+
 func TestConcurrentRefreshesOfOneTokenGetTheSamePair(t *testing.T) {
 	writer, s := openService(t)
 	user, err := writer.Create(t.Context(), users.NewUser{Name: "alice"})
@@ -367,14 +392,14 @@ func issueGrant(t *testing.T, s *Service, user string) grantTokens {
 	if err := s.store.addCode(t.Context(), c); err != nil {
 		t.Fatalf("addCode: %v", err)
 	}
-	if _, err := s.store.redeem(t.Context(), c.codeSHA256, g.id, issued{access: utils.HashHex(g.access), refresh: utils.HashHex(g.refresh)}, func(code) error { return nil }); err != nil {
+	if _, err := s.store.redeem(t.Context(), c.codeSHA256, g.id, &issued{access: utils.HashHex(g.access), refresh: utils.HashHex(g.refresh)}, func(code) error { return nil }); err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
 	return g
 }
 
-func newIssued() issued {
-	return issued{access: utils.HashHex(randomToken(AccessPrefix)), refresh: utils.HashHex(randomToken(refreshPrefix))}
+func newIssued() *issued {
+	return &issued{access: utils.HashHex(randomToken(AccessPrefix)), refresh: utils.HashHex(randomToken(refreshPrefix))}
 }
 
 func postForm(t *testing.T, serve http.HandlerFunc, form url.Values) *httptest.ResponseRecorder {
