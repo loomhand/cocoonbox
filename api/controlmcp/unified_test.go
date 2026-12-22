@@ -271,6 +271,9 @@ func TestRootRecordsToolListsOnlyFromAnAdminsBox(t *testing.T) {
 	if want := []string{"initialize", "initialize", "tools/list"}; !slices.Equal(agents.recorded(), want) || string(lists.get("img:1").Tools) != boxTools {
 		t.Fatalf("an admin's box: agent saw %v, recorded %+v", agents.recorded(), lists.get("img:1"))
 	}
+	if used := agents.usedBy(); len(used) != 0 {
+		t.Errorf("a session without a tool call used the box for %v", used)
+	}
 }
 
 func TestRootParallelCallsOnAnExpiredSessionOpenOneNew(t *testing.T) {

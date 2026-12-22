@@ -136,7 +136,7 @@ func (m *MCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-// Exchange sends req as the owner to the agent MCP of user's box and hands use the response, no reach; Unavailable when stopped, Unknown when unanswered.
+// Exchange sends req as the owner to the agent MCP of user's box and hands use the response, no reach, where Call is a reach until use returns; Unavailable when stopped, Unknown when unanswered.
 func (m *MCP) Exchange(req *http.Request, user, box string, use func(*http.Response) error) error {
 	return m.exchange(req, user, box, false, use)
 }
