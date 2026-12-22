@@ -974,14 +974,14 @@ func (a *fakeAgents) exchange(req *http.Request, user, box string, call bool, us
 	_ = json.Unmarshal(body, &msg)
 	a.posted = append(a.posted, string(body))
 	session := req.Header.Get(mcpwire.SessionHeader)
+	sent := cmp.Or(msg.Method, req.Method)
+	a.sent = append(a.sent, sent)
+	if call {
+		a.used = append(a.used, sent)
+	}
 	if req.Method == http.MethodDelete {
-		a.sent = append(a.sent, req.Method)
 		delete(a.sessions, session)
 		return use(answer(http.StatusNoContent, "", ""))
-	}
-	a.sent = append(a.sent, msg.Method)
-	if call {
-		a.used = append(a.used, msg.Method)
 	}
 	if a.lost {
 		return status.Error(codes.Unknown, "box agent unreachable")
