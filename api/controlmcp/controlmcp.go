@@ -53,9 +53,10 @@ type Grants interface {
 	Challenge(invalid bool) string
 }
 
-// Agents carries MCP requests to the agent of a box its owner reaches, and hands use the response.
+// Agents carries MCP requests to the agent of a box its owner reaches, and hands use the response; only a Call is a use of the box.
 type Agents interface {
 	Exchange(req *http.Request, user, box string, use func(*http.Response) error) error
+	Call(req *http.Request, user, box string, use func(*http.Response) error) error
 }
 
 // ToolLists keeps what the agent of each image serves over MCP, as an admin's box shows it.

@@ -258,8 +258,14 @@ func TestMCPExchangeSendsTheOwnersCredential(t *testing.T) {
 	if err != nil || got["path"] != "/mcp" || got["credential"] != "cred:"+boxes.BoxID("alice")+":w1" || got["body"] != toolsListRPC {
 		t.Fatalf("exchange = %v, upstream saw %v", err, got)
 	}
+	if reached := env.resolver.reaches(); len(reached) != 0 {
+		t.Errorf("an exchange reached %v, want no box", reached)
+	}
+	if err = env.mcp.Call(req.Clone(t.Context()), "alice", boxes.BoxID("alice"), func(*http.Response) error { return nil }); err != nil {
+		t.Fatalf("call = %v", err)
+	}
 	if reached := env.resolver.reaches(); !slices.Equal(reached, []string{boxes.BoxID("alice")}) {
-		t.Errorf("reached %v, want alice's box", reached)
+		t.Errorf("a call reached %v, want alice's box", reached)
 	}
 
 	env.resolver.err = status.Error(codes.Unavailable, "box is hibernated; call box_ensure to bring it up")

@@ -136,19 +136,29 @@ func (m *MCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-// Exchange sends req as the owner to the agent MCP of user's box and hands use the response, a reach until use returns; Unavailable when stopped, Unknown when unanswered.
+// Exchange sends req as the owner to the agent MCP of user's box and hands use the response, no reach; Unavailable when stopped, Unknown when unanswered.
 func (m *MCP) Exchange(req *http.Request, user, box string, use func(*http.Response) error) error {
+	return m.exchange(req, user, box, false, use)
+}
+
+func (m *MCP) Call(req *http.Request, user, box string, use func(*http.Response) error) error {
+	return m.exchange(req, user, box, true, use)
+}
+
+func (m *MCP) exchange(req *http.Request, user, box string, reach bool, use func(*http.Response) error) error {
 	ep, wake, err := m.resolver.Resolve(req.Context(), user, box)
 	if err != nil {
 		return err
 	}
-	defer m.resolver.Reached(box)()
+	if reach {
+		defer m.resolver.Reached(box)()
+	}
 	req.URL.Scheme, req.URL.Host, req.URL.Path, req.Host = "http", ep.Key, agentMCPPath, ep.Key
 	req.Header.Set(credential.Header, m.creds.Credential(box, wake))
 	resp, err := m.transportFor(box, ep).RoundTrip(req)
 	if err != nil {
 		if req.Context().Err() == nil {
-			log.WithFunc("edge.MCP.Exchange").Warnf(req.Context(), "send %s to the agent of box %s: %v", req.Method, box, err)
+			log.WithFunc("edge.MCP.exchange").Warnf(req.Context(), "send %s to the agent of box %s: %v", req.Method, box, err)
 		}
 		return status.Error(codes.Unknown, "box agent unreachable")
 	}
