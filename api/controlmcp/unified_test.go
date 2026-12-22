@@ -243,6 +243,9 @@ func TestRootCallOnARunningBoxIsOneAgentRoundTrip(t *testing.T) {
 	if want := []string{"initialize", "tools/call", "tools/call", "tools/call", "initialize", "tools/call", "DELETE"}; !slices.Equal(agents.recorded(), want) {
 		t.Fatalf("agent saw %v, want %v", agents.recorded(), want)
 	}
+	if want := []string{"tools/call", "tools/call", "tools/call", "tools/call"}; !slices.Equal(agents.usedBy(), want) {
+		t.Errorf("the box was used by %v, want %v", agents.usedBy(), want)
+	}
 }
 
 func TestRootCallLostInFlightIsNotSentAgain(t *testing.T) {
@@ -267,6 +270,9 @@ func TestRootRecordsToolListsOnlyFromAnAdminsBox(t *testing.T) {
 	serveRoot(srv, http.MethodPost, aliceToken, "", initialize)
 	if want := []string{"initialize", "initialize", "tools/list"}; !slices.Equal(agents.recorded(), want) || string(lists.get("img:1").Tools) != boxTools {
 		t.Fatalf("an admin's box: agent saw %v, recorded %+v", agents.recorded(), lists.get("img:1"))
+	}
+	if used := agents.usedBy(); len(used) != 0 {
+		t.Errorf("a session without a tool call used the box for %v", used)
 	}
 }
 
@@ -929,6 +935,7 @@ type fakeAgents struct {
 
 	mu       sync.Mutex
 	sent     []string
+	used     []string
 	posted   []string
 	called   []string
 	sessions map[string]bool
@@ -940,6 +947,14 @@ type fakeAgents struct {
 }
 
 func (a *fakeAgents) Exchange(req *http.Request, user, box string, use func(*http.Response) error) error {
+	return a.exchange(req, user, box, false, use)
+}
+
+func (a *fakeAgents) Call(req *http.Request, user, box string, use func(*http.Response) error) error {
+	return a.exchange(req, user, box, true, use)
+}
+
+func (a *fakeAgents) exchange(req *http.Request, user, box string, call bool, use func(*http.Response) error) error {
 	a.boxes.mu.Lock()
 	state, owned := a.boxes.states[user], box == boxes.BoxID(user) && !a.boxes.gone[user]
 	if i := slices.IndexFunc(a.boxes.extra[user], func(b *controlv1.Box) bool { return b.GetId() == box }); i >= 0 {
@@ -962,12 +977,15 @@ func (a *fakeAgents) Exchange(req *http.Request, user, box string, use func(*htt
 	_ = json.Unmarshal(body, &msg)
 	a.posted = append(a.posted, string(body))
 	session := req.Header.Get(mcpwire.SessionHeader)
+	sent := cmp.Or(msg.Method, req.Method)
+	a.sent = append(a.sent, sent)
+	if call {
+		a.used = append(a.used, sent)
+	}
 	if req.Method == http.MethodDelete {
-		a.sent = append(a.sent, req.Method)
 		delete(a.sessions, session)
 		return use(answer(http.StatusNoContent, "", ""))
 	}
-	a.sent = append(a.sent, msg.Method)
 	if a.lost {
 		return status.Error(codes.Unknown, "box agent unreachable")
 	}
@@ -1042,6 +1060,12 @@ func (a *fakeAgents) recorded() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.sent)
+}
+
+func (a *fakeAgents) usedBy() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.used)
 }
 
 // missOnce reads no record once, as a process that looked before another recorded its session.

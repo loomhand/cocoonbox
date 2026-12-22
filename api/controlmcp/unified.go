@@ -448,7 +448,7 @@ func (s *Server) forward(ctx context.Context, user string, sess *session, ref st
 		box, upstream, err := s.connect(ctx, user, sess, ref)
 		forgot := false
 		if err == nil {
-			err = s.agents.Exchange(agentRequest(ctx, http.MethodPost, body, upstream, accept), user, box, func(resp *http.Response) error {
+			err = s.agents.Call(agentRequest(ctx, http.MethodPost, body, upstream, accept), user, box, func(resp *http.Response) error {
 				if forgot = resp.StatusCode == http.StatusNotFound && !retried; forgot {
 					return nil
 				}
