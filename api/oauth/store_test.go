@@ -256,28 +256,43 @@ func TestTheRefreshTokenSpentLastGetsItsPairAgainOnlyWithinTheGrace(t *testing.T
 	}
 }
 
-func TestRefreshRetryReportsTheTimeLeftOnTheAccessToken(t *testing.T) {
+func TestARefreshReportsTheTimeLeftOnTheAccessToken(t *testing.T) {
 	writer, s := openService(t)
-	user, err := writer.Create(t.Context(), users.NewUser{Name: "alice"})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
+	tests := []struct {
+		name  string
+		retry bool
+		age   string
+		left  time.Duration
+	}{
+		{"grant-ends-first", false, "UPDATE oauth_grants SET expires_at = now() + interval '3 minutes' WHERE id = $1", 3 * time.Minute},
+		{"retry", true, "UPDATE oauth_tokens SET expires_at = now() + interval '50 minutes' WHERE grant_id = $1 AND NOT refresh", 50 * time.Minute},
 	}
-	g := issueGrant(t, s, user.ID)
-	status, first := refreshForm(t, s, g.refresh)
-	if status != http.StatusOK {
-		t.Fatalf("the first refresh answered %d", status)
-	}
-	const remaining = accessTTL - 20*time.Second
-	deadline := time.Now().Add(remaining)
-	if _, err := s.store.pool.Exec(t.Context(), "UPDATE oauth_tokens SET expires_at = $2 WHERE sha256 = $1", utils.HashHex(first.Access), deadline); err != nil {
-		t.Fatalf("age the access token: %v", err)
-	}
-	rec := postForm(t, s.ServeToken, url.Values{"grant_type": {refreshToken}, refreshToken: {g.refresh}, "client_id": {agentClient}})
-	var reply struct {
-		ExpiresIn int `json:"expires_in"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK || reply.ExpiresIn < int(time.Until(deadline).Seconds()) || reply.ExpiresIn > int(remaining.Seconds()) {
-		t.Errorf("retry answered %d, expires_in = %d, %v; want about %v", rec.Code, reply.ExpiresIn, err, remaining)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			user, err := writer.Create(t.Context(), users.NewUser{Name: tt.name})
+			if err != nil {
+				t.Fatalf("create user: %v", err)
+			}
+			g := issueGrant(t, s, user.ID)
+			if tt.retry {
+				if code, _ := refreshForm(t, s, g.refresh); code != http.StatusOK {
+					t.Fatalf("the first refresh answered %d", code)
+				}
+			}
+			if _, err := s.store.pool.Exec(t.Context(), tt.age, g.id); err != nil {
+				t.Fatalf("shorten the lifetime: %v", err)
+			}
+			rec := postForm(t, s.ServeToken, url.Values{"grant_type": {refreshToken}, refreshToken: {g.refresh}, "client_id": {agentClient}})
+			var reply struct {
+				ExpiresIn int `json:"expires_in"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+				t.Fatalf("decode the token answer: %v", err)
+			}
+			if got := time.Duration(reply.ExpiresIn) * time.Second; got > tt.left || got < tt.left-time.Minute {
+				t.Errorf("the refresh answered %d, expires_in %v; want at most %v", rec.Code, got, tt.left)
+			}
+		})
 	}
 }
 

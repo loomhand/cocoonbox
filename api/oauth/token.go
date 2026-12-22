@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -82,7 +81,7 @@ func (s *Service) ServeToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": access,
 		"token_type":   "Bearer",
-		"expires_in":   max(0, int(math.Ceil(time.Until(tokens.accessExpires).Seconds()))),
+		"expires_in":   int(time.Until(tokens.accessExpires).Seconds()),
 		refreshToken:   refresh,
 		scopeParam:     grantedScope(accounts),
 	})

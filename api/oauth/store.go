@@ -56,7 +56,7 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// issued holds the sha256 of a new access token and of its refresh token.
+// issued holds the sha256 of a new access token and of its refresh token, and when the access token expires.
 type issued struct {
 	access        string
 	refresh       string
@@ -195,7 +195,10 @@ func (s *store) refresh(ctx context.Context, refreshSHA256, clientID string, tok
 		case !time.Now().Before(expiresAt):
 			return &refusal{reason: refusedExpired, grant: grantID, user: user}
 		case retried:
-			return tx.QueryRow(ctx, "SELECT LEAST(expires_at, $2) FROM oauth_tokens WHERE sha256 = $1", tokens.access, expiresAt).Scan(&tokens.accessExpires)
+			if err = tx.QueryRow(ctx, "SELECT expires_at FROM oauth_tokens WHERE sha256 = $1", tokens.access).Scan(&tokens.accessExpires); err != nil {
+				return fmt.Errorf("read access token: %w", err)
+			}
+			return nil
 		case spent:
 			replayed = &refusal{reason: refusedReplayed, grant: grantID, user: user}
 			if _, err = tx.Exec(ctx, "DELETE FROM oauth_grants WHERE id = $1", grantID); err != nil {
