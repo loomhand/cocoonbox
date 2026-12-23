@@ -10,8 +10,8 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Vendor = Join-Path $PSScriptRoot 'vendor'
 $Pinned = @(
-    @{ Name = 'shuttle-v0.1.71-windows-x64.zip'; Sha = '7829fc04d5cf1fe21a08c2e9dbb3a199cd01aa4092f697f9cad713f3244aa2b5'
-        Url = 'https://github.com/loomhand/shuttle/releases/download/v0.1.71/shuttle-v0.1.71-windows-x64.zip' },
+    @{ Name = 'shuttle-v0.1.73-windows-x64.zip'; Sha = '23c3c3d1265e925ee8564666c7fd0c916cefda73c66e263a5774017ffc8f5770'
+        Url = 'https://github.com/loomhand/shuttle/releases/download/v0.1.73/shuttle-v0.1.73-windows-x64.zip' },
     @{ Name = 'VirtualDisplayDriver-x86.Driver.Only.zip'; Sha = 'e24210692b442b39af763536330ce78b423f19342b7a7792c26de3944e418b3a'
         Url = 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x86.Driver.Only.zip' },
     @{ Name = 'nefcon_v1.21.1.zip'; Sha = '28292f4b1417484db6ad23c47ffc18ea99d3de3bdb3bbbe60c8ed11703a3780a'
